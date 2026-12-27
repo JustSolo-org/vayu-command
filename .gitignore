@@ -1,0 +1,32 @@
+# Dependencies & builds
+node_modules/
+apps/web/dist/
+apps/web/node_modules/
+*.tsbuildinfo
+
+# Python
+engine/.venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local data (regenerate with `vayu snapshot`, `vayu build-geo`, `vayu backfill`)
+data/cache/
+data/archive/
+*.parquet
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

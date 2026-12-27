@@ -1,0 +1,99 @@
+name: Hourly ingest
+
+# Runs at :17 past every hour. The offset gives Open-Meteo, OpenAQ and FIRMS time to
+# publish the previous hour before we read it. Re-runs are safe: every write upserts
+# on a natural key and the ingest looks back 48 hours to heal missed runs.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Fetch and validate without writing to Supabase"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hourly-ingest
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    name: Fetch → validate → forecast → upsert → retention
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: engine
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      OPENAQ_API_KEY: ${{ secrets.OPENAQ_API_KEY }}
+      FIRMS_MAP_KEY: ${{ secrets.FIRMS_MAP_KEY }}
+      VAYU_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.10"
+          enable-cache: true
+          cache-dependency-glob: engine/uv.lock
+
+      - name: Install engine
+        run: uv sync --frozen
+
+      - name: Ingest the latest hour
+        id: ingest
+        run: |
+          set -o pipefail
+          uv run vayu ingest-hourly | tee ingest-summary.json
+
+      - name: Apply retention windows
+        if: success() && inputs.dry_run != true
+        run: uv run vayu retention
+
+      - name: Check outbound freshness (fail loudly if the live feed stalled)
+        if: success() && inputs.dry_run != true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, sys, urllib.request
+          url = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1/atlas_freshness?select=*"
+          req = urllib.request.Request(url, headers={
+              "apikey": os.environ["SUPABASE_ANON_KEY"],
+              "Authorization": "Bearer " + os.environ["SUPABASE_ANON_KEY"],
+          })
+          with urllib.request.urlopen(req, timeout=30) as res:
+              row = json.load(res)[0]
+          print(json.dumps(row, indent=2))
+          from datetime import datetime, timezone
+          latest = row.get("latest_observation_at")
+          if not latest:
+              print("No observations yet", file=sys.stderr); sys.exit(1)
+          age_h = (datetime.now(timezone.utc) - datetime.fromisoformat(latest.replace("Z", "+00:00"))).total_seconds() / 3600
+          print(f"Observation age: {age_h:.1f} h")
+          if age_h > 4:
+              print("Observation feed is stale (>4 h)", file=sys.stderr); sys.exit(1)
+          PY
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### VAYU hourly ingest"
+            echo "- dry run: \`${{ inputs.dry_run == true }}\`"
+            if [ -s ingest-summary.json ]; then
+              echo '```json'
+              cat ingest-summary.json
+              echo '```'
+            else
+              echo "No ingest summary was produced — the job failed before writing."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

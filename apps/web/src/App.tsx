@@ -1,0 +1,530 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { loadAtlasData, type LoadedData } from './data/loadData';
+import type { AtlasData, LayerState, Mode } from './data/types';
+import { bandForPm25 } from './data/aqi';
+import { clamp, compass16, compassName, isEditableTarget } from './lib/format';
+import { useInterpolatedValues, useMediaQuery, usePrefersReducedMotion } from './lib/hooks';
+import { nationalAtHour } from './lib/national';
+import {
+  backTrajectory,
+  firesUpToHour,
+  summariseTrajectory,
+  upwindFires,
+  WindFieldSet,
+  type TrajectorySummary,
+  type UpwindFire,
+} from './lib/wind';
+import { MapScene, type MapSceneHandle } from './components/MapScene';
+import { TopBar, VayuMark } from './components/TopBar';
+import { LeftPanel } from './components/LeftPanel';
+import { FieldCard } from './components/FieldCard';
+import { Timeline } from './components/Timeline';
+import { SearchPalette } from './components/SearchPalette';
+import { AboutModal } from './components/AboutModal';
+import { MapToolbar } from './components/MapToolbar';
+
+type LoadState =
+  | { status: 'loading' }
+  | { status: 'ready'; loaded: LoadedData }
+  | { status: 'error'; message: string };
+
+type CameraKind = 'none' | 'reset' | 'city' | 'trajectory';
+
+interface CameraRequest {
+  seq: number;
+  kind: CameraKind;
+  cityId?: string;
+  hour?: number;
+}
+
+const MODE_NAMES: Record<Mode, string> = {
+  atlas: 'Atlas',
+  forecast: 'Forecast',
+  origins: 'Origins',
+};
+
+function useModeRanges(data: AtlasData) {
+  const nowIdx = data.meta.nowIndex;
+  const last = data.meta.hours.length - 1;
+  return useMemo(
+    () => ({
+      atlas: [Math.max(0, nowIdx - 24), Math.min(last, nowIdx + 24)] as [number, number],
+      forecast: [Math.max(0, nowIdx), Math.min(last, nowIdx + 72)] as [number, number],
+      origins: [Math.max(0, nowIdx - 48), Math.min(last, nowIdx)] as [number, number],
+    }),
+    [nowIdx, last],
+  );
+}
+
+export default function App() {
+  const [state, setState] = useState<LoadState>({ status: 'loading' });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let alive = true;
+    loadAtlasData(controller.signal)
+      .then((loaded) => {
+        if (alive) setState({ status: 'ready', loaded });
+      })
+      .catch((error: unknown) => {
+        if (!alive || controller.signal.aborted) return;
+        setState({
+          status: 'error',
+          message: error instanceof Error ? error.message : 'The atlas could not be loaded.',
+        });
+      });
+    return () => {
+      alive = false;
+      controller.abort();
+    };
+  }, []);
+
+  if (state.status === 'loading') return <BootScreen />;
+  if (state.status === 'error') return <ErrorScreen message={state.message} />;
+  return <AtlasView loaded={state.loaded} />;
+}
+
+function BootScreen() {
+  return (
+    <div className="boot" role="status" aria-live="polite">
+      <div className="boot__grid" aria-hidden="true" />
+      <div className="boot__inner">
+        <VayuMark size={46} />
+        <p className="boot__word">VAYU</p>
+        <p className="boot__deva" lang="hi">वायु</p>
+        <p className="boot__copy">Reading the wind, the smoke and the air over 40 Indian cities…</p>
+        <div className="boot__bar" aria-hidden="true">
+          <span />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ErrorScreen({ message }: { message: string }) {
+  return (
+    <div className="boot boot--error" role="alert">
+      <div className="boot__grid" aria-hidden="true" />
+      <div className="boot__inner">
+        <VayuMark size={46} />
+        <p className="boot__word">VAYU</p>
+        <h1 className="boot__error-title">The atlas could not read its data</h1>
+        <p className="boot__copy">{message}</p>
+        <button type="button" className="btn btn--light" onClick={() => window.location.reload()}>
+          Try again
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AtlasView({ loaded }: { loaded: LoadedData }) {
+  const { data, origin, warning } = loaded;
+  const { meta, cities, fires } = data;
+  const { hours, nowIndex: nowIdx } = meta;
+  const ranges = useModeRanges(data);
+  const reduceMotion = usePrefersReducedMotion();
+  const isMobile = useMediaQuery('(max-width: 1100px)');
+
+  const [mode, setMode] = useState<Mode>('atlas');
+  const [hourIdx, setHourIdx] = useState(nowIdx);
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    const worst = data.national.worstCityId;
+    return worst && cities.some((city) => city.id === worst) ? worst : cities[0].id;
+  });
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [layers, setLayers] = useState<LayerState>({
+    columns: true,
+    fires: true,
+    wind: true,
+    trajectory: false,
+  });
+  const [playing, setPlaying] = useState(false);
+  const [view3d, setView3d] = useState(true);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [citiesOpen, setCitiesOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
+  const [camera, setCamera] = useState<CameraRequest>({ seq: 0, kind: 'none' });
+  const [announcement, setAnnouncement] = useState('');
+  const mapHandle = useRef<MapSceneHandle>(null);
+
+  const [rangeStart, rangeEnd] = ranges[mode];
+  const validIso = hours[clamp(hourIdx, 0, hours.length - 1)];
+
+  // --- Derived data ---------------------------------------------------------
+
+  const selectedCity = useMemo(
+    () => cities.find((city) => city.id === selectedId) ?? cities[0],
+    [cities, selectedId],
+  );
+
+  const fields = useMemo(() => new WindFieldSet(cities), [cities]);
+
+  const pm25AtHour = useMemo(
+    () => cities.map((city) => city.series.pm25[hourIdx] ?? null),
+    [cities, hourIdx],
+  );
+  const displayValues = useInterpolatedValues(pm25AtHour, 420, !reduceMotion);
+  const live = useMemo(() => nationalAtHour(cities, hourIdx), [cities, hourIdx]);
+
+  const showTrajectory = layers.trajectory && mode !== 'forecast';
+  const trajectory = useMemo(() => {
+    if (mode === 'forecast') return null;
+    return backTrajectory(fields, selectedCity.lat, selectedCity.lon, hourIdx, {
+      hours: 48,
+      stepMinutes: 30,
+      steering: 0.6,
+    });
+  }, [fields, selectedCity, hourIdx, mode]);
+
+  const trajectorySummary = useMemo<TrajectorySummary | null>(
+    () =>
+      trajectory
+        ? summariseTrajectory(selectedCity.lat, selectedCity.lon, trajectory, compassName)
+        : null,
+    [trajectory, selectedCity],
+  );
+
+  const originLabel = useMemo(() => {
+    if (!trajectory || !trajectorySummary) return null;
+    return `48 h earlier · ≈${Math.round(trajectorySummary.netKm)} km ${compass16(trajectorySummary.compassDeg)}`;
+  }, [trajectory, trajectorySummary]);
+
+  const firesRecent = useMemo(
+    () => (mode === 'forecast' ? [] : firesUpToHour(fires, validIso, 24)),
+    [fires, validIso, mode],
+  );
+  const windSpeedNow = selectedCity.series.windSpeed[hourIdx] ?? null;
+  const windDirNow = selectedCity.series.windDir[hourIdx] ?? null;
+  const windCalm = windSpeedNow == null || windSpeedNow < 0.5;
+  const upwind = useMemo<UpwindFire[]>(() => {
+    if (mode === 'forecast' || windCalm || windDirNow == null) return [];
+    return upwindFires(selectedCity.lat, selectedCity.lon, windDirNow, firesRecent, {
+      maxKm: 600,
+      coneDeg: 50,
+    }).slice(0, 4);
+  }, [mode, windCalm, windDirNow, selectedCity, firesRecent]);
+
+  const mapLayers = useMemo<LayerState>(
+    () => ({
+      columns: layers.columns,
+      fires: layers.fires && mode !== 'forecast',
+      wind: layers.wind,
+      trajectory: showTrajectory && trajectory != null,
+    }),
+    [layers.columns, layers.fires, layers.wind, mode, showTrajectory, trajectory],
+  );
+
+  // --- Camera requests ------------------------------------------------------
+
+  const requestCamera = useCallback((kind: CameraKind, cityId?: string, hour?: number) => {
+    setCamera((prev) => ({ seq: prev.seq + 1, kind, cityId, hour }));
+  }, []);
+
+  useEffect(() => {
+    if (!mapReady || camera.kind === 'none') return;
+    const handle = mapHandle.current;
+    if (!handle) return;
+    if (camera.kind === 'reset') {
+      handle.resetView();
+      return;
+    }
+    const city = cities.find((item) => item.id === camera.cityId);
+    if (!city) return;
+    if (camera.kind === 'city') {
+      handle.flyToCity(city);
+    } else {
+      const traj = backTrajectory(fields, city.lat, city.lon, camera.hour ?? nowIdx, {
+        hours: 48,
+        stepMinutes: 30,
+        steering: 0.6,
+      });
+      handle.fitTrajectory(traj, city);
+    }
+    // Camera requests are intentionally one-shot, keyed by the request object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [camera, mapReady]);
+
+  // --- Selection & controls -------------------------------------------------
+
+  const selectCity = useCallback(
+    (id: string, fly: boolean) => {
+      const city = cities.find((item) => item.id === id);
+      if (!city) return;
+      setSelectedId(id);
+      setCitiesOpen(false);
+      if (fly) requestCamera('city', id);
+      const value = city.series.pm25[hourIdx] ?? null;
+      const band = bandForPm25(value);
+      setAnnouncement(
+        `${city.name}, ${city.state} selected. ${value == null ? 'No reading' : `${Math.round(value)} micrograms per cubic metre`}, ${band?.label ?? 'no band'}.`,
+      );
+    },
+    [cities, hourIdx, requestCamera],
+  );
+
+  const handleMapSelect = useCallback(
+    (id: string) => {
+      selectCity(id, false);
+    },
+    [selectCity],
+  );
+
+  const handleHoverCity = useCallback((id: string | null) => {
+    setHoveredId(id);
+  }, []);
+
+  const handleMapReady = useCallback(() => {
+    setMapReady(true);
+  }, []);
+
+  const switchMode = useCallback(
+    (next: Mode) => {
+      if (next === mode) return;
+      setMode(next);
+      setPlaying(false);
+      setCitiesOpen(false);
+      setSheetOpen(false);
+      const [start, end] = ranges[next];
+      setHourIdx((prev) => {
+        if (next === 'origins' || next === 'forecast') return clamp(nowIdx, start, end);
+        return prev >= start && prev <= end ? prev : clamp(nowIdx, start, end);
+      });
+      if (next === 'origins') {
+        setLayers((prev) => ({ ...prev, fires: true, trajectory: true }));
+        requestCamera('trajectory', selectedId, nowIdx);
+        setAnnouncement(
+          `Origins view. A 48 hour back-trajectory is shown for ${selectedCity.name}.`,
+        );
+      } else if (next === 'forecast') {
+        if (mode === 'origins') requestCamera('reset');
+        setAnnouncement('Forecast view. Moving through the next 72 hours.');
+      } else {
+        if (mode === 'origins') requestCamera('reset');
+        setAnnouncement('Atlas view. Showing 24 hours either side of now.');
+      }
+    },
+    [mode, ranges, nowIdx, selectedId, selectedCity.name, requestCamera],
+  );
+
+  const handleScrub = useCallback(
+    (index: number) => {
+      setPlaying(false);
+      setHourIdx(clamp(index, rangeStart, rangeEnd));
+    },
+    [rangeStart, rangeEnd],
+  );
+
+  const togglePlay = useCallback(() => {
+    if (!playing && hourIdx >= rangeEnd) setHourIdx(rangeStart);
+    setPlaying((value) => !value);
+  }, [playing, hourIdx, rangeEnd, rangeStart]);
+
+  const jumpToNow = useCallback(() => {
+    setPlaying(false);
+    setHourIdx(clamp(nowIdx, rangeStart, rangeEnd));
+  }, [nowIdx, rangeStart, rangeEnd]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const stepMs = reduceMotion ? 700 : 540;
+    const timer = window.setInterval(() => {
+      setHourIdx((prev) => (prev >= rangeEnd ? rangeStart : prev + 1));
+    }, stepMs);
+    return () => window.clearInterval(timer);
+  }, [playing, rangeStart, rangeEnd, reduceMotion]);
+
+  useEffect(() => {
+    if (!isMobile) setCitiesOpen(false);
+  }, [isMobile]);
+
+  const toggleLayer = useCallback((key: keyof LayerState) => {
+    setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  const toggleTrajectory = useCallback(() => {
+    if (mode === 'forecast') return;
+    setLayers((prev) => ({ ...prev, trajectory: !prev.trajectory }));
+  }, [mode]);
+
+  const fitTrajectory = useCallback(() => {
+    if (mode === 'forecast') return;
+    setLayers((prev) => (prev.trajectory ? prev : { ...prev, trajectory: true }));
+    requestCamera('trajectory', selectedCity.id, hourIdx);
+    setSheetOpen(false);
+  }, [mode, selectedCity.id, hourIdx, requestCamera]);
+
+  const handleToggle3d = useCallback(() => setView3d((value) => !value), []);
+  const handleReset = useCallback(() => requestCamera('reset'), [requestCamera]);
+  const handleZoomIn = useCallback(() => mapHandle.current?.zoomBy(0.8), []);
+  const handleZoomOut = useCallback(() => mapHandle.current?.zoomBy(-0.8), []);
+
+  const openSearch = useCallback(() => {
+    setAboutOpen(false);
+    setPaletteOpen(true);
+  }, []);
+  const openAbout = useCallback(() => {
+    setPaletteOpen(false);
+    setCitiesOpen(false);
+    setAboutOpen(true);
+  }, []);
+  const closeAbout = useCallback(() => setAboutOpen(false), []);
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const handlePaletteSelect = useCallback(
+    (id: string) => {
+      setPaletteOpen(false);
+      selectCity(id, true);
+    },
+    [selectCity],
+  );
+
+  // --- Global shortcuts -----------------------------------------------------
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setAboutOpen(false);
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (event.key === '/' && !isEditableTarget(event.target)) {
+        if (paletteOpen || aboutOpen) return;
+        event.preventDefault();
+        setPaletteOpen(true);
+        return;
+      }
+      if (event.key === 'Escape') {
+        if (paletteOpen || aboutOpen) return;
+        if (citiesOpen) setCitiesOpen(false);
+        return;
+      }
+      if (event.key === ' ' && !isEditableTarget(event.target)) {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('button, a, [role="switch"], [role="option"], [role="dialog"]')) return;
+        if (paletteOpen || aboutOpen) return;
+        event.preventDefault();
+        togglePlay();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [paletteOpen, aboutOpen, citiesOpen, togglePlay]);
+
+  return (
+    <div className={`app ${sheetOpen ? 'app--sheet-open' : ''}`}>
+      <MapScene
+        ref={mapHandle}
+        data={data}
+        hourIdx={hourIdx}
+        nowIdx={nowIdx}
+        mode={mode}
+        displayValues={displayValues}
+        selectedId={selectedCity.id}
+        hoveredId={hoveredId}
+        layers={mapLayers}
+        trajectory={showTrajectory ? trajectory : null}
+        originLabel={originLabel}
+        view3d={view3d}
+        reduceMotion={reduceMotion}
+        onSelectCity={handleMapSelect}
+        onHoverCity={handleHoverCity}
+        onReady={handleMapReady}
+      />
+
+      <TopBar
+        mode={mode}
+        origin={origin}
+        citiesOpen={citiesOpen}
+        onMode={switchMode}
+        onOpenSearch={openSearch}
+        onOpenAbout={openAbout}
+        onToggleCities={() => setCitiesOpen((open) => !open)}
+      />
+
+      {citiesOpen && (
+        <button
+          type="button"
+          className="drawer-backdrop"
+          aria-label="Close cities panel"
+          onClick={() => setCitiesOpen(false)}
+        />
+      )}
+
+      <LeftPanel
+        data={data}
+        hourIdx={hourIdx}
+        mode={mode}
+        live={live}
+        selectedId={selectedCity.id}
+        hoveredId={hoveredId}
+        layers={layers}
+        trajectoryOn={showTrajectory}
+        mobileOpen={citiesOpen}
+        onCloseMobile={() => setCitiesOpen(false)}
+        onSelectCity={(id) => selectCity(id, true)}
+        onHoverCity={handleHoverCity}
+        onToggleLayer={toggleLayer}
+      />
+
+      <MapToolbar
+        view3d={view3d}
+        onToggle3d={handleToggle3d}
+        onReset={handleReset}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+      />
+
+      <Timeline
+        hours={hours}
+        hourIdx={hourIdx}
+        nowIdx={nowIdx}
+        rangeStart={rangeStart}
+        rangeEnd={rangeEnd}
+        mode={mode}
+        playing={playing}
+        onScrub={handleScrub}
+        onTogglePlay={togglePlay}
+        onJumpNow={jumpToNow}
+      />
+
+      <FieldCard
+        data={data}
+        city={selectedCity}
+        hourIdx={hourIdx}
+        nowIdx={nowIdx}
+        mode={mode}
+        origin={origin}
+        trajectory={trajectory}
+        trajectorySummary={trajectorySummary}
+        trajectoryShown={showTrajectory}
+        upwind={upwind}
+        windCalm={windCalm}
+        upwindAvailable={mode !== 'forecast'}
+        sheetOpen={sheetOpen}
+        onToggleSheet={() => setSheetOpen((open) => !open)}
+        onToggleTrajectory={toggleTrajectory}
+        onFitTrajectory={fitTrajectory}
+      />
+
+      <SearchPalette
+        open={paletteOpen}
+        cities={cities}
+        hourIdx={hourIdx}
+        nowIdx={nowIdx}
+        selectedId={selectedCity.id}
+        onSelect={handlePaletteSelect}
+        onClose={closePalette}
+      />
+
+      <AboutModal open={aboutOpen} data={data} origin={origin} warning={warning} onClose={closeAbout} />
+
+      <p className="sr-only" aria-live="polite">
+        {announcement}
+      </p>
+      <span className="sr-only">Viewing mode: {MODE_NAMES[mode]}</span>
+    </div>
+  );
+}
