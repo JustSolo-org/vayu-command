@@ -25,13 +25,17 @@ create table if not exists public.cities (
   id          text primary key,
   name        text not null,
   state       text not null default '',
+  country     text not null default 'IN' check (country ~ '^[A-Z]{2}$'),
+  region      text,
   lat         double precision not null check (lat between -90 and 90),
   lon         double precision not null check (lon between -180 and 180),
   created_at  timestamptz not null default now()
 );
 
 comment on table public.cities is
-  'The 34-40 atlas cities. Coordinates are city-centre proxy points, not stations.';
+  'Atlas cities: the 40 Indian cities, plus world context cities (country <> IN, region = world region). Coordinates are city-centre proxy points, not stations.';
+comment on column public.cities.country is
+  'ISO 3166-1 alpha-2 country code. IN = India (CPCB bands); others are world context only.';
 
 create table if not exists public.stations (
   id          bigint primary key,
@@ -76,12 +80,18 @@ create table if not exists public.observations (
   wind_dir    double precision check (wind_dir is null or wind_dir between 0 and 360),
   rain        double precision check (rain is null or rain >= 0),
   pressure    double precision,
+  -- Gases and aerosols from CAMS (planned phase). Nullable: older rows and
+  -- feeds that do not carry a field stay NULL rather than being filled in.
+  co2_ppm     double precision check (co2_ppm is null or co2_ppm between 250 and 1500),
+  ch4         double precision check (ch4     is null or ch4     between 500 and 5000),
+  aod         double precision check (aod     is null or aod     between 0   and 10),
+  dust        double precision check (dust    is null or dust    between 0   and 10000),
   ingested_at timestamptz not null default now(),
   primary key (city_id, ts)
 );
 
 comment on table public.observations is
-  'Hourly modelled surface fields (Open-Meteo / CAMS + weather) per city. Gaps stay NULL.';
+  'Hourly modelled surface fields (Open-Meteo / CAMS + weather) per city. Gaps stay NULL. co2_ppm in ppm, ch4 in ug/m3, aod dimensionless, dust in ug/m3.';
 
 create table if not exists public.forecasts (
   city_id       text not null references public.cities(id) on delete cascade,
