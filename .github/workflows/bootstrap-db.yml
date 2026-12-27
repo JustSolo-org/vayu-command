@@ -1,0 +1,157 @@
+name: Bootstrap database (one-time)
+
+# Applies supabase/migrations/*.sql to a fresh Supabase project and verifies the
+# read-only security posture from the outside, using the anon key.
+#
+# Everything comes from repository secrets and stays masked in the logs: no value
+# is ever echoed, so nobody reading this workflow's output (including an agent)
+# learns a key. Safe to re-run: the migration only creates objects idempotently.
+#
+# Secrets needed for THIS workflow (add under Settings > Secrets and variables > Actions):
+#   SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY  (shared with hourly.yml)
+#   SUPABASE_DB_URL   Postgres connection URI from Supabase > Connect. Delete it after this succeeds.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootstrap-db
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    name: Apply migration and verify RLS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the secrets are present (names only, never values)
+        run: |
+          missing=0
+          for name in SUPABASE_URL SUPABASE_ANON_KEY SUPABASE_SERVICE_ROLE_KEY SUPABASE_DB_URL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Secret $name is missing or empty"
+              missing=1
+            else
+              echo "$name: set"
+            fi
+          done
+          exit "$missing"
+
+      - name: Make sure psql is available
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client >/dev/null
+          fi
+          psql --version
+
+      - name: Apply migrations
+        run: |
+          set -euo pipefail
+          for f in supabase/migrations/*.sql; do
+            echo "Applying $f"
+            psql "$SUPABASE_DB_URL" -X -q -v ON_ERROR_STOP=1 -f "$f"
+          done
+          echo "All migrations applied."
+
+      - name: Verify schema, grants and RLS from outside (anon + service keys)
+        run: |
+          python - <<'PY'
+          import json, os, sys, urllib.error, urllib.request
+          from datetime import datetime, timezone
+
+          base = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1"
+          anon = os.environ["SUPABASE_ANON_KEY"]
+          service = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+
+          def call(method, path, key, body=None, prefer=None):
+              headers = {"apikey": key, "Authorization": "Bearer " + key, "Content-Type": "application/json"}
+              if prefer:
+                  headers["Prefer"] = prefer
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as res:
+                      return res.status, res.read().decode("utf-8", "replace")
+              except urllib.error.HTTPError as err:
+                  return err.code, err.read().decode("utf-8", "replace")
+
+          results = []
+
+          def check(name, ok, detail):
+              results.append(ok)
+              print(f"{'PASS' if ok else 'FAIL'}  {name}  -- {detail}")
+
+          # 1. anon can read the tables the browser reads, including the new columns.
+          status, body = call("GET", "/observations?select=city_id,co2_ppm,ch4,aod,dust&limit=1", anon)
+          check("anon SELECT observations (with gas columns)", status == 200, f"HTTP {status}")
+          status, body = call("GET", "/cities?select=id,country,region&limit=1", anon)
+          check("anon SELECT cities (with country, region)", status == 200, f"HTTP {status}")
+          for table in ("forecasts", "fires", "runs", "stations", "station_readings"):
+              status, _ = call("GET", f"/{table}?select=*&limit=1", anon)
+              check(f"anon SELECT {table}", status == 200, f"HTTP {status}")
+
+          # 2. anon cannot write anything.
+          now = datetime.now(timezone.utc).isoformat()
+          status, _ = call("POST", "/cities", anon, {"id": "__rls_probe", "name": "probe", "lat": 0, "lon": 0})
+          check("anon INSERT cities is denied", status in (401, 403), f"HTTP {status}")
+          status, _ = call("POST", "/observations", anon, {"city_id": "__rls_probe", "ts": now, "pm25": 1})
+          check("anon INSERT observations is denied", status in (401, 403), f"HTTP {status}")
+          status, _ = call("POST", "/runs", anon, {"job": "rls-probe", "started_at": now, "status": "success"})
+          check("anon INSERT runs is denied", status in (401, 403), f"HTTP {status}")
+          status, _ = call("PATCH", "/cities?id=eq.__rls_probe", anon, {"name": "probe"})
+          check("anon UPDATE cities is denied", status in (401, 403), f"HTTP {status}")
+          status, _ = call("DELETE", "/cities?id=eq.__rls_probe", anon)
+          check("anon DELETE cities is denied", status in (401, 403), f"HTTP {status}")
+
+          # 3. the five fixed-query RPCs answer the anon key; nothing else is exposed.
+          status, body = call("POST", "/rpc/assistant_top_cities", anon, {"p_limit": 3})
+          check("anon EXECUTE assistant_top_cities", status == 200 and body.strip().startswith("["), f"HTTP {status}")
+          status, body = call("POST", "/rpc/assistant_national_pulse", anon, {})
+          check("anon EXECUTE assistant_national_pulse", status == 200, f"HTTP {status}")
+          status, body = call("POST", "/rpc/assistant_city_snapshot", anon, {"p_city": "kolkata"})
+          check("anon EXECUTE assistant_city_snapshot", status == 200, f"HTTP {status}")
+          status, body = call("POST", "/rpc/assistant_city_history", anon, {"p_city": "kolkata", "p_hours": 24})
+          check("anon EXECUTE assistant_city_history", status == 200, f"HTTP {status}")
+          status, body = call("POST", "/rpc/assistant_fires_near", anon, {"p_city": "kolkata"})
+          check("anon EXECUTE assistant_fires_near", status == 200, f"HTTP {status}")
+
+          # 4. the service role path works: insert a run marker, read the freshness view, clean up.
+          stamp = now.replace("+00:00", "Z")
+          status, body = call("POST", "/runs", service, {"job": "bootstrap-check", "started_at": stamp, "finished_at": stamp, "status": "success", "rows_written": 0}, prefer="return=minimal")
+          check("service_role INSERT runs (used by Actions)", status in (201, 204, 409), f"HTTP {status}")
+          status, body = call("GET", "/atlas_freshness?select=*", anon)
+          ok = status == 200
+          if ok:
+              row = json.loads(body)[0]
+              print("freshness view:", json.dumps(row))
+              ok = row["cities"] == 0 and row["successful_ingest_runs"] == 0 and row["latest_observation_at"] is None
+          check("atlas_freshness readable by anon, empty project", ok, f"HTTP {status}")
+          status, _ = call("DELETE", "/runs?job=eq.bootstrap-check", service)
+          check("service_role DELETE runs", status in (200, 204), f"HTTP {status}")
+
+          failed = results.count(False)
+          print(f"\n{len(results) - failed}/{len(results)} checks passed")
+          if failed:
+              sys.exit(1)
+          PY
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### VAYU database bootstrap"
+            echo "- One-time schema + RLS verification (see the step log above for each check)."
+            echo "- Next: run **Hourly ingest** with dry_run off, then confirm the run row in \`runs\` and rows in \`atlas_freshness\`."
+            echo "- You can now delete the \`SUPABASE_DB_URL\` secret."
+          } >> "$GITHUB_STEP_SUMMARY"
