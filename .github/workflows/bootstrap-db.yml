@@ -69,6 +69,11 @@ jobs:
               else:
                   print(f"segment[{i}]: {redact(part)!r}")
           print("query string present:", "?" in raw)
+          url = os.environ.get("SUPABASE_URL", "")
+          print("SUPABASE_URL: length", len(url), "starts https://", url.startswith("https://"), "ends .supabase.co", url.rstrip("/").endswith(".supabase.co"), "has whitespace", url != url.strip())
+          for name in ("SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"):
+              v = os.environ.get(name, "")
+              print(f"{name}: length {len(v)}, jwt-like parts {v.count('.') + 1 if v else 0}, starts eyJ {v.startswith('eyJ')}, starts sb_ {v.startswith('sb_')}, has whitespace {v != v.strip()}")
           PY
 
       - name: Make sure psql is available
