@@ -47,13 +47,13 @@ resulting architecture.
 
 | Piece | Status | Evidence |
 | --- | --- | --- |
-| Data engine (`engine/`) | **Built & verified** | 31 pytest tests pass, ruff check + format clean, real snapshot pulled from live feeds |
-| Demo dataset (`apps/web/public/data/demo.json`) | **Built from real feeds** | `meta.now = 2026-12-27T16:00:00Z`, 40 cities, 121 hourly slots, 3,287 FIRMS detections, 72 wind seeds |
-| Geo assets (`apps/web/public/geo/*.geojson`) | **Built** | DataMeet `india-soi` (SoI-aligned), states, Natural Earth neighbours, simplified |
-| 3D atlas (`apps/web/`) | **Built & verified in headless Chromium** | `npm run build` clean; Playwright desktop + mobile screenshots; interactions exercised (§9) |
-| Supabase schema (`supabase/migrations/0001_init.sql`) | **Written, not executed** | No Supabase project or credentials in this environment; SQL was not run against a live Postgres |
-| Hourly workflow (`.github/workflows/hourly.yml`) | **Written, not executed on GitHub** | Needs repository secrets; logic mirrors the tested engine CLI |
-| CI (`.github/workflows/ci.yml`), `vercel.json` | **Written, not executed** | Build commands verified locally |
+| Data engine (`engine/`) | **Built & verified** | 36 pytest tests pass (Day 3), ruff check + format clean, snapshot v2 pulled from live feeds |
+| Demo dataset (`apps/web/public/data/demo.json`) | **Built from real feeds (v2, Day 3)** | `meta.now = 2026-12-30T17:00:00Z`, 96 cities (40 India + 56 world), 121 hourly slots, 7,067 downsampled global FIRMS detections, 72 wind seeds; `carbon.json` 220 countries (OWID, 2025) |
+| Geo assets (`apps/web/public/geo/*.geojson`) | **Built** | DataMeet `india-soi` (SoI-aligned), states, Natural Earth neighbours, and `world-countries.geojson` (177 features, Day 3) |
+| 3D atlas (`apps/web/`) | **Built & verified in headless Chromium** | `npm run build` clean; Playwright desktop + mobile screenshots; interactions exercised (§9); loader still shows the 40 India cities only |
+| Supabase schema (`supabase/migrations/0001_init.sql`) | **Applied & verified live (Day 1)** | `bootstrap-db.yml` run 52805426887: migration applied, 20/20 RLS/grant/RPC checks passed; anon reads 200, anon writes 401 |
+| Hourly workflow (`.github/workflows/hourly.yml`) | **Live** | Manual run 52806042757 green (17:47Z 30 Dec 2026): 7,105 rows written, 40 cities; scheduled tick at `:17` |
+| CI (`.github/workflows/ci.yml`), `vercel.json` | **CI green; Vercel not deployed yet** | Push CI passed; Vercel deploy scheduled Day 8 (G2) |
 | Local assistant (`assistant/`) | **Code + eval harness built; offline selftests pass** | 18 assistant checks + eval-harness selftest; a live run needs Ollama and a Supabase project |
 | LightGBM models (`models/`) | **Pipeline built; no model committed** | `vayu backfill → build-panel → train` works; `ingest-hourly` skips forecasts cleanly if `manifest.json` is absent, and the UI says so |
 | Globe, pollutant lens, carbon lens (§9.9) | **Planned — not built** | Accepted direction; spec in §9.9, ADRs 0007–0008; no globe chunk, carbon file or reused code exists in the repository yet |

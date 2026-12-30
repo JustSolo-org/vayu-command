@@ -111,8 +111,11 @@ reused third-party code exists in the repository yet. MIT reuse is cleared in
 
 ## What is real, what is illustrative
 
-- **Real data:** the demo snapshot is fetched from live Open-Meteo (CAMS air quality + weather) and
-  NASA FIRMS VIIRS feeds on 27 Dec 2026. Nothing in `demo.json` is hand-written mock data.
+- **Real data:** the demo snapshot (v2, 30 Dec 2026) is fetched from live Open-Meteo (CAMS air
+  quality incl. CO₂/CH₄/AOD/dust + weather) for 96 cities, global NASA FIRMS VIIRS feeds (NOAA-20 /
+  NOAA-21, downsampled) and Our World in Data CO₂/sector CSVs (`carbon.json`, CC BY 4.0). Nothing
+  in `demo.json` or `carbon.json` is hand-written mock data. The web app still shows the 40 Indian
+  cities; world cities wait for the globe (Day 4+).
 - **Air and weather values are modelled fields**, not CPCB monitor readings. Ground stations live in
   a separate table (`station_readings`).
 - **The demo forecast band is illustrative:** an envelope around the CAMS forecast that widens with
@@ -121,16 +124,18 @@ reused third-party code exists in the repository yet. MIT reuse is cleared in
 - **Back-trajectories are a simplified kinematic screening hint** from 10 m winds — not HYSPLIT, and
   never evidence of blame for any fire.
 - **The numeric AQI is the PM2.5-only CPCB sub-index**, not the multi-pollutant national AQI.
-- **Planned carbon and gas data (not in the app yet):** carbon numbers will be annual, territorial
-  country CO₂ from Our World in Data (CC BY 4.0) with the year always printed — never local CO₂
-  exposure and never a city emission inventory. City CO₂ / CH₄ values will be modelled CAMS
-  concentrations compared with background. Other gases will be labelled as modelled values against a
-  printed WHO 2021 guideline multiple; "causes" will be a pollutant signature with "consistent with"
-  wording, never source apportionment ([ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md)).
-- **Deployment status:** SQL migration, workflows and `vercel.json` are written but were not executed
-  against live Supabase/GitHub/Vercel accounts here; no LightGBM model is committed; the live
-  assistant path needs Ollama and a Supabase project. The globe, pollutant lens and carbon lens are
-  specified but not built. Details in
+- **Carbon and gas data (in the files; UI lenses not built yet):** carbon numbers are annual,
+  territorial country CO₂ from Our World in Data (CC BY 4.0) with the year always printed (CO₂
+  2025, gas 2024, sectors 2023) — never local CO₂ exposure and never a city emission inventory.
+  City CO₂ / CH₄ values are modelled CAMS concentrations, not measurements. Other gases will be
+  labelled as modelled values against a printed WHO 2021 guideline multiple; "causes" will be a
+  pollutant signature with "consistent with" wording, never source apportionment
+  ([ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md)).
+- **Deployment status:** Supabase migration and RLS checks passed live (30 Dec 2026, 20/20); the
+  hourly workflow ran green manually (7,105 rows, 40 cities) and the scheduled `:17` tick is live.
+  `vercel.json` is written but the public demo is not deployed yet (Day 8); no LightGBM model is
+  committed; the live assistant path needs Ollama. The globe, pollutant selector and carbon lens
+  are still specified but not built (Days 4–8). Details in
   [`ARCHITECTURE.md` §18](ARCHITECTURE.md#18-what-was-verified-and-what-still-needs-a-live-account).
 
 ## Attribution
@@ -141,10 +146,10 @@ CC-BY-SA 4.0 / ODbL). Neighbour outlines: Natural Earth 1:110m (public domain). 
 MapLibre GL; layers: deck.gl. Fonts via Fontsource (Bricolage Grotesque, IBM Plex Sans, IBM Plex
 Mono, Noto Sans Devanagari).
 
-Planned (not yet in the bundle): Our World in Data CO₂ dataset and sector/methane CSVs (CC BY 4.0);
-Natural Earth 1:110m countries (public domain); globe rendering with three.js, React Three Fiber and
-`three-globe`, with adapted code from `cobe` and `github-globe` (all MIT — see
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
+Data: Our World in Data CO₂ dataset and sector CSV (CC BY 4.0); Natural Earth 1:110m countries
+(public domain, `world-countries.geojson`). Planned (not yet in the bundle): globe rendering with
+three.js, React Three Fiber and `three-globe`, with adapted code from `cobe` and `github-globe`
+(all MIT — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
 
 ## Licence
 

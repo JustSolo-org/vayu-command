@@ -17,19 +17,24 @@ or Postgres unless noted; times are ISO-8601 UTC (`Z`) everywhere and rendered I
   `pressure` (hPa).
 - Hourly grid is UTC; multi-day responses cover past 3 days and 4 forecast days for the hourly job.
 - **Modelled** fields (CAMS ensemble / weather model), not regulatory measurements.
-- **Planned (Day 3, not in the client yet):** add `carbon_dioxide` (ppm), `methane` (µg/m³),
-  `aerosol_optical_depth` (unitless) and `dust` (µg/m³) to the hourly call. Batched multi-location
-  requests (several lat/lon pairs in one call) return an array and are used for world cities.
-  `ammonia` is **not** requested: CAMS global returns null outside Europe (probed 27 Dec 2026).
+- **Added on Day 3 (in `clients/open_meteo.py`):** `carbon_dioxide` (ppm), `methane` (µg/m³),
+  `aerosol_optical_depth` (unitless) and `dust` (µg/m³), stored as `co2_ppm`, `ch4`, `aod`, `dust`.
+  Batched multi-location requests (several lat/lon pairs in one call) return an array and are used
+  for the 96-city snapshot; the hourly ingest stays one call per India city. `ammonia` is **not**
+  requested: CAMS global returns null outside Europe (probed 27 Dec 2026).
 - Failure: timeout 30 s, retry budget with exponential backoff + jitter, `Retry-After` honoured.
 
 ### 1.2 NASA FIRMS VIIRS (optional `FIRMS_MAP_KEY`)
 
 - Area API when keyed, public 24h South Asia CSV otherwise.
+- **Snapshot (from Day 3):** global public 24h CSVs `J1_VIIRS_C2_Global_24h.csv` (NOAA-20) and
+  `J2_VIIRS_C2_Global_24h.csv` (NOAA-21); the SUOMI global CSV is header-only and omitted.
+  Detections are collapsed per 0.5° cell (highest FRP kept) and capped at 12,000 by FRP.
 - Fields: `lat`, `lon`, `frp` (MW), `confidence` (`low | nominal | high`, normalised from `l/n/h`
   or numeric scores), `satellite`, `acquired_at` (UTC).
 - **Filtering:** low-confidence detections dropped (`snapshot.py`, `ingest.py`), rows outside
-  `SOUTH_ASIA_BBOX` dropped, duplicates collapsed on `(acquired_at, lat, lon, satellite)`.
+  `SOUTH_ASIA_BBOX` dropped in the hourly ingest (snapshot uses the globe bbox), duplicates
+  collapsed on `(acquired_at, lat, lon, satellite)`.
 - Detections are thermal anomalies: they include crop-residue burning, forest fires and some
   industrial flares; VIIRS passes only a few times per day and misses small fires.
 
@@ -39,24 +44,24 @@ or Postgres unless noted; times are ISO-8601 UTC (`Z`) everywhere and rendered I
 - Stored in `stations` and `station_readings` only. Never merged into `observations` or into any
   numeric column the map reads as a city value.
 
-### 1.4 OWID CO₂ dataset + grapher CSVs (planned — carbon lens, no key)
+### 1.4 OWID CO₂ dataset + grapher CSVs (carbon lens, no key — implemented Day 3)
 
 - Source: `https://owid-public.owid.io/data/co2/owid-co2-data.csv` (≈ 34 MB, 79 columns, CC BY 4.0,
   Our World in Data). Country × year grain.
-- Columns used (to be validated in code on Day 3; a moved column is a build error, not a silent
-  null): `iso_code, country, year, population, co2, co2_per_capita, share_global_co2,
+- Columns used (validated in `engine/src/vayu/carbon.py`; a moved column is a build error, not a
+  silent null): `iso_code, country, year, population, co2, co2_per_capita, share_global_co2,
   cumulative_co2, coal_co2, oil_co2, gas_co2, cement_co2, flaring_co2, land_use_change_co2, methane,
   nitrous_oxide, total_ghg`.
-- Grapher CSVs, pinned slugs, validated at build time:
-  - `ghg-emissions-by-sector` — `electricity_and_heat, transport, industry, agriculture, buildings,
-    land_use_change_and_forestry, waste, fugitive, manufacturing_and_construction,
-    aviation_and_shipping, other_fuel_combustion` — **total greenhouse gases in CO₂e, not CO₂**.
-  - `methane-emissions-by-sector` — CH₄ by sector (CO₂e); `annual-co2-emissions-per-country`,
-    `methane-emissions`, `co-emissions-per-capita` — cross-checks and totals only.
-- Several guessed slugs returned 404 during the probe; slugs live in one config list and a 404 fails
-  the build instead of silently dropping a sector.
-- Downloaded at build / snapshot time only, cached in `data/cache/carbon/`, emitted as static
-  `carbon.json` (§9.3). The browser never calls OWID.
+- Grapher CSV used by the build (pinned slug; 404 fails the build):
+  - `ghg-emissions-by-sector` — header is Title-case with spaces (`Electricity and heat, Transport,
+    Industry, Agriculture, Buildings, Land-use change and forestry, Waste, Fugitive emissions,
+    Manufacturing and construction, Aviation and shipping, Other fuel combustion`), values are
+    **tonnes CO₂e** (divided by 1e6 to Mt) and cover **total greenhouse gases, not CO₂ only**.
+  - `methane-emissions-by-sector`, `annual-co2-emissions-per-country`, `methane-emissions`,
+    `co-emissions-per-capita` were probe-verified (HTTP 200) but are not fetched by the build.
+- Downloaded at snapshot time only, cached in `data/cache/carbon/owid-co2-data.csv` and
+  `data/cache/carbon/ghg-emissions-by-sector.csv`, emitted as static `carbon.json` (§9.3). The
+  browser never calls OWID.
 
 ---
 
@@ -95,9 +100,10 @@ freshness assertion and the runbook.
 Pagination: 1,000 rows per request, up to 40 pages per table. The client keeps the latest
 `issued_at` batch per city and writes future-hour medians only where no observation exists.
 
-**Planned column changes (Day 1/3; not in `0001_init.sql` yet — §9.1).** `observations` gains
-`co2_ppm`, `ch4`, `aod`, `dust` (nullable); `cities` gains `country` and `region`. No new tables:
-carbon stays a static asset and world cities reuse `cities` / `observations`.
+**Column changes applied on Day 1 (in `0001_init.sql` — §9.1).** `observations` has `co2_ppm`,
+`ch4`, `aod`, `dust` (nullable); `cities` has `country` and `region`. No new tables: carbon stays a
+static asset and world cities reuse `cities` / `observations`. The hourly ingest still writes the
+40 Indian cities; world cities are snapshot-only for now.
 
 ---
 
@@ -115,12 +121,14 @@ the ingest summary, never clamped, never imputed):
 | `o3` | 0 – 1,000 | `rain` | 0 – 500 |
 | `co` | 0 – 50,000 | `pressure` | 800 – 1,100 |
 | `frp` | 0 – 10,000 | | |
-| `co2_ppm` *(planned)* | 250 – 1,500 | `ch4` *(planned)* | 500 – 5,000 |
-| `aod` *(planned)* | 0 – 10 | `dust` *(planned)* | 0 – 10,000 |
+| `co2_ppm` | 250 – 1,500 | `ch4` | 500 – 5,000 |
+| `aod` | 0 – 10 | `dust` | 0 – 10,000 |
 
-The planned ranges are proposals derived from the 27 Dec 2026 probes (CO₂ 443–731 ppm observed;
-CH₄ ≈ 1,340–1,360 µg/m³ at Mauna Loa) and are frozen in `validate.py` on Day 3 together with the
-client change. `co2_ppm` and `ch4` are stored in ppm and µg/m³ respectively, `aod` is unitless.
+The gas ranges were derived from the 27 Dec 2026 probes (CO₂ 443–731 ppm observed; CH₄ ≈
+1,340–1,360 µg/m³ at Mauna Loa) and froze in `validate.py` on Day 3 together with the client
+change. `co2_ppm` and `ch4` are stored in ppm and µg/m³ respectively, `aod` is unitless. Live
+snapshot values (30 Dec 2026): CO₂ 420–978 ppm, CH₄ 1,288–4,787 µg/m³, AOD 0.02–2.3, dust
+0–6,047 µg/m³.
 
 Hours are floored to the UTC hour (`utc_now_hour`). `co` may arrive in ppm from some sources and is
 converted to µg/m³ in `unit_ppm_to_ugm3`. Confidence strings are normalised to
@@ -142,12 +150,13 @@ converted to µg/m³ in `unit_ppm_to_ugm3`. Confidence strings are normalised to
 
 ## 5. Demo snapshot (`apps/web/public/data/demo.json`)
 
-`schemaVersion: 1` (planned `schemaVersion: 2` additions are in §9.2). Written by `vayu snapshot`;
-compact JSON (no whitespace).
+`schemaVersion: 2` since Day 3 (additions in §9.2; every v1 key stays). Written by `vayu snapshot`;
+compact JSON (no whitespace). Today the web loader keeps only `scope: "india"` cities for the
+MapLibre atlas until the globe consumes the world cities.
 
 ```
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "meta": {
     "product": "VAYU — India air & fire atlas",
     "mode": "demo-snapshot" | "live-supabase",
@@ -257,14 +266,16 @@ are listed in §9.5.
 
 ---
 
-## 9. Planned contracts — accepted direction, not built yet
+## 9. Extended contracts — data side shipped on Days 1–3, globe/UI side still planned
 
-These drafts become binding as Days 3–8 of the 15-day plan land. Until then the shipped artefacts
-stay at `schemaVersion: 1` with the table shapes in §2, and none of the keys below exist in code.
-Decisions: [ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
+The data contracts below (§9.1–9.3) are implemented and verified as of Day 3: the columns exist in
+`0001_init.sql`, `demo.json` is `schemaVersion: 2`, and `carbon.json` is generated by
+`vayu snapshot`. The UI contracts (§9.4–9.5) are still planned for Days 4–8; the globe, pollutant
+selector and carbon lens are not built yet. Decisions:
+[ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
 [ADR 0008](adr/0008-carbon-and-pollutant-lenses.md).
 
-### 9.1 Planned Postgres column changes
+### 9.1 Postgres column changes (applied Day 1)
 
 | Table | Column | Type | Null | Rule |
 | --- | --- | --- | --- | --- |
@@ -276,12 +287,13 @@ Decisions: [ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
 | `cities` | `region` | `text` | yes | first-level region for world cities; India keeps `state` |
 
 The nullability rule is unchanged: NULL means "not reported or failed validation", never zero.
-Columns are added to `0001_init.sql` before it is first applied (Day 1), so no live `ALTER` is
-needed. Carbon adds no table — it is the static asset in §9.3.
+The columns were added to `0001_init.sql` before first apply (Day 1); the live migration and RLS
+checks passed on 30 Dec 2026 (workflow run 52805426887, 20/20). Carbon adds no table — it is the
+static asset in §9.3.
 
-### 9.2 Demo snapshot v2 (additive to `schemaVersion: 1`)
+### 9.2 Demo snapshot v2 (additive to `schemaVersion: 1`, shipped Day 3)
 
-`meta.schemaVersion: 2`; every v1 key stays, with these additions:
+Top-level `schemaVersion: 2` (not `meta.schemaVersion`); every v1 key stays, with these additions:
 
 | Location | Addition | Notes |
 | --- | --- | --- |
@@ -295,10 +307,13 @@ World cities join the same `cities` array (not a parallel list) so picking, char
 code works unchanged. `national` remains India-only in v2. The live adapter maps the same fields
 when `cities.country` / the new columns exist in Supabase.
 
-### 9.3 `apps/web/public/data/carbon.json` (planned)
+### 9.3 `apps/web/public/data/carbon.json` (shipped Day 3; fetched by UI later)
 
-Written by the extended `vayu snapshot`, fetched lazily when the Carbon lens is opened. Compact
-JSON. All values `number | null`; null means not reported for that year.
+Written by the extended `vayu snapshot`, and will be fetched lazily when the Carbon lens is opened.
+Compact JSON: 138,013 bytes, 220 countries, year 2025, sector year 2023 on 30 Dec 2026. All values
+`number | null`; null means not reported for that year. Additive meta keys shipped beyond the draft
+below: `meta.sectorYear`, `meta.gasYear`, `world.sectorYear`, and per-country `sectorYear` /
+`gasYear` (gas and sector series lag the CO₂ year: CO₂ is 2025, gas totals 2024, sectors 2023).
 
 ```json
 {
@@ -343,7 +358,7 @@ JSON. All values `number | null`; null means not reported for that year.
 | `cumulativeCo2` | `cumulative_co2` |
 | `totalGhg`, `methane`, `nitrousOxide` | `total_ghg`, `methane`, `nitrous_oxide` |
 | `fuelMix.*` | `coal_co2`, `oil_co2`, `gas_co2`, `cement_co2`, `flaring_co2`, `land_use_change_co2` |
-| `sectors.*` | `ghg-emissions-by-sector`: `electricity_and_heat`, `transport`, `industry`, `agriculture`, `buildings`, `land_use_change_and_forestry`, `waste`, `fugitive`, `manufacturing_and_construction`, `aviation_and_shipping`, `other_fuel_combustion` (CO₂e) |
+| `sectors.*` | `ghg-emissions-by-sector`: Title-case columns `Electricity and heat`, `Transport`, `Industry`, `Agriculture`, `Buildings`, `Land-use change and forestry`, `Waste`, `Fugitive emissions`, `Manufacturing and construction`, `Aviation and shipping`, `Other fuel combustion`, mapped to the camelCase keys above; source is tonnes CO₂e, converted to Mt (÷ 1e6) |
 | `co2ChangeSince1990Pct` | Derived: `(co2[year] − co2[1990]) / co2[1990] × 100`; null if either is missing or 1990 is zero |
 
 **Invariants**

@@ -17,7 +17,9 @@ the mapping from its days to this plan is in [`ARCHITECTURE.md` §15](../../ARCH
 
 ## Day 1 date
 
-Record the Day 1 calendar date here when the clock starts: `Day 1 = ____-__-__`.
+Record the Day 1 calendar date here when the clock starts: `Day 1 = 2026-12-30` (UTC; first green
+`hourly.yml` run 17:47Z, first post-fix scheduled tick due 18:17Z). Days 2 and 3 were done the
+same UTC day as a catch-up after two missed calendar days.
 
 The only calendar-gated item is **G6: 7 consecutive days of successful hourly runs**. The hourly
 workflow must therefore be live on Day 1, before any globe work begins. If the window is working
