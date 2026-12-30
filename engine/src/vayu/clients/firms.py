@@ -27,6 +27,13 @@ PUBLIC_FEEDS = {
 }
 AREA_API = "https://firms.modaps.eosdis.nasa.gov/api/area/csv"
 
+GLOBAL_BBOX = {"west": -180.0, "south": -90.0, "east": 180.0, "north": 90.0}
+# SUOMI's global 24h CSV is header-only, so only NOAA-20 and NOAA-21 are requested.
+GLOBAL_FEEDS = {
+    "N20": "https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-20-viirs-c2/csv/J1_VIIRS_C2_Global_24h.csv",
+    "N21": "https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-21-viirs-c2/csv/J2_VIIRS_C2_Global_24h.csv",
+}
+
 
 def parse_firms_csv(
     text: str,
@@ -124,6 +131,37 @@ def fetch_fires_area(
     return parse_firms_csv(
         response.text, bbox=bbox, now=datetime.now(timezone.utc), max_age_hours=None
     )
+
+
+def downsample_fires(
+    rows: Iterable[dict[str, Any]],
+    *,
+    cell_deg: float = 0.5,
+    max_rows: int = 12000,
+) -> list[dict[str, Any]]:
+    """Keep one detection per grid cell (the strongest by FRP), capped at ``max_rows``.
+
+    This is a display-friendly reduction for the world snapshot; the warehouse still stores
+    every detection the ingest path sees. The result is deterministic and sorted by time.
+    """
+    best_per_cell: dict[tuple[int, int], dict[str, Any]] = {}
+    for row in rows:
+        key = (int(row["lat"] // cell_deg), int(row["lon"] // cell_deg))
+        rank = (float(row.get("frp") or 0.0), str(row["acquired_at"]))
+        current = best_per_cell.get(key)
+        if current is None:
+            best_per_cell[key] = row
+            continue
+        current_rank = (float(current.get("frp") or 0.0), str(current["acquired_at"]))
+        if rank > current_rank:
+            best_per_cell[key] = row
+    kept = sorted(
+        best_per_cell.values(),
+        key=lambda item: (float(item.get("frp") or 0.0), item["acquired_at"]),
+        reverse=True,
+    )[:max_rows]
+    kept.sort(key=lambda item: item["acquired_at"])
+    return kept
 
 
 def _dedupe(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:

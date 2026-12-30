@@ -62,6 +62,12 @@ def make_env(
                 for i in range(len(times))
             ],
             "carbon_monoxide": [round(700.0 + 3.0 * v, 1) for v in pm],
+            "carbon_dioxide": [
+                round(420.0 + 4.0 * math.sin(2 * math.pi * t.hour / 24.0) + phase, 1) for t in times
+            ],
+            "methane": [round(1880.0 + 20.0 * math.sin(phase), 1) for _ in times],
+            "aerosol_optical_depth": [round(max(0.05, 0.25 + 0.002 * v), 2) for v in pm],
+            "dust": [round(18.0 + 0.1 * v, 1) for v in pm],
         },
         units={},
     )

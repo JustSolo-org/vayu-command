@@ -11,6 +11,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from vayu.backfill import backfill_archive, build_training_panel, default_backfill_range
+from vayu.carbon import build_carbon, write_carbon
 from vayu.cities import CITIES
 from vayu.config import PROJECT_ROOT, Settings
 from vayu.geo import build_geo
@@ -48,21 +49,36 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     default_out = PROJECT_ROOT / "apps" / "web" / "public" / "data" / "demo.json"
     out = Path(args.out) if args.out else default_out
+    carbon_out = Path(args.carbon_out) if args.carbon_out else out.parent / "carbon.json"
     now = utc_now_hour()
-    log.info("Fetching live public feeds for 40 cities at %s ...", iso_z(now))
-    payload = build_snapshot(now=now, cache_dir=settings.data_dir / "cache")
+    log.info("Fetching live public feeds for the 96-city atlas at %s ...", iso_z(now))
+    carbon = build_carbon(settings.data_dir / "cache" / "carbon")
+    payload = build_snapshot(now=now, cache_dir=settings.data_dir / "cache", carbon=carbon)
     path = write_snapshot(payload, out)
+    carbon_path = write_carbon(carbon, carbon_out)
     meta = payload["meta"]
+    india_cities = sum(1 for c in payload["cities"] if c.get("scope") == "india")
+    world_cities = len(payload["cities"]) - india_cities
+    latest_country_year = max((c["year"] for c in carbon["countries"]), default=None)
     print(
         json.dumps(
             {
                 "out": str(path),
                 "bytes": path.stat().st_size,
+                "carbonOut": str(carbon_path),
+                "carbonBytes": carbon_path.stat().st_size,
                 "now": meta["now"],
+                "schemaVersion": payload["schemaVersion"],
                 "cities": len(payload["cities"]),
+                "indiaCities": india_cities,
+                "worldCities": world_cities,
                 "fires": len(payload["fires"]),
                 "windSeeds": len(payload["windSeeds"]),
                 "nationalMedianPm25": payload["national"]["medianPm25"],
+                "carbonCountries": len(carbon["countries"]),
+                "carbonYear": carbon["world"]["year"],
+                "carbonLatestYear": latest_country_year,
+                "carbonSectorYear": carbon["meta"]["sectorYear"],
             },
             indent=2,
         )
@@ -193,11 +209,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="Fetch and build rows without writing")
     p.set_defaults(func=_cmd_ingest)
 
-    p = sub.add_parser("snapshot", help="Build the real-data demo JSON for the static web app")
+    p = sub.add_parser(
+        "snapshot", help="Build the real-data demo JSON and national carbon file for the web app"
+    )
     p.add_argument("--out", help="Output path (default apps/web/public/data/demo.json)")
+    p.add_argument(
+        "--carbon-out",
+        help="Carbon JSON output (default carbon.json next to the snapshot output)",
+    )
     p.set_defaults(func=_cmd_snapshot)
 
-    p = sub.add_parser("build-geo", help="Build simplified India/states/neighbours GeoJSON layers")
+    p = sub.add_parser(
+        "build-geo", help="Build simplified India/states/neighbours/world GeoJSON layers"
+    )
     p.add_argument("--cache-dir", help="Source cache directory")
     p.add_argument("--out", help="Output directory (default apps/web/public/geo)")
     p.set_defaults(func=_cmd_build_geo)

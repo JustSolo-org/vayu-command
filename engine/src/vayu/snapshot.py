@@ -23,8 +23,14 @@ from shapely.geometry import Point, shape
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
-from vayu.cities import CITIES, SOUTH_ASIA_BBOX, City
-from vayu.clients.firms import fetch_public_fires_24h
+from vayu.carbon import OWID_CO2_URL
+from vayu.cities import ALL_CITIES, CITIES, City
+from vayu.clients.firms import (
+    GLOBAL_BBOX,
+    GLOBAL_FEEDS,
+    downsample_fires,
+    fetch_public_fires_24h,
+)
 from vayu.clients.open_meteo import CityEnvironment, fetch_environment_for_cities
 from vayu.config import Settings
 from vayu.ingest import assemble_window
@@ -61,6 +67,10 @@ UNITS = {
     "windSpeed": "m/s",
     "windDir": "° from N",
     "rain": "mm",
+    "co2Ppm": "ppm",
+    "ch4": "µg/m³",
+    "aod": "unitless",
+    "dust": "µg/m³",
 }
 
 SERIES_MAP = {
@@ -70,6 +80,10 @@ SERIES_MAP = {
     "so2": "so2",
     "o3": "o3",
     "co": "co",
+    "co2Ppm": "co2_ppm",
+    "ch4": "ch4",
+    "aod": "aod",
+    "dust": "dust",
     "temp": "temp",
     "humidity": "humidity",
     "windSpeed": "wind_speed",
@@ -173,7 +187,7 @@ def _build_city(env: CityEnvironment, now: datetime, hours: list[datetime]) -> d
         raise ValueError(f"Unexpected hourly grid for {env.city.id}")
     series: dict[str, list[float | None]] = {}
     for key, source in SERIES_MAP.items():
-        digits = 2 if key in {"rain", "co"} else 1
+        digits = 2 if key in {"rain", "co", "aod"} else 1
         series[key] = _series(columns[source], digits)
 
     pm25 = series["pm25"]
@@ -192,6 +206,9 @@ def _build_city(env: CityEnvironment, now: datetime, hours: list[datetime]) -> d
         "id": city.id,
         "name": city.name,
         "state": city.state,
+        "country": city.country,
+        "region": city.region,
+        "scope": city.scope,
         "lat": city.lat,
         "lon": city.lon,
         "series": series,
@@ -239,10 +256,11 @@ def build_snapshot(
     cache_dir: Path | None = None,
     cities: Iterable[City] | None = None,
     firms_public: bool = True,
+    carbon: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the demo payload. Injectable inputs make the pure transforms testable offline."""
     now = utc_now_hour(now)
-    city_list = list(cities or CITIES)
+    city_list = list(cities or ALL_CITIES)
     hours = [now + timedelta(hours=offset) for offset in range(-PAST_HOURS, FUTURE_HOURS + 1)]
     envs = envs or fetch_environment_for_cities(city_list, past_days=3, forecast_days=4)
     missing = [city.id for city in city_list if city.id not in envs]
@@ -251,7 +269,8 @@ def build_snapshot(
 
     if fires is None:
         with httpx.Client(headers={"User-Agent": "vayu-command/0.1"}) as client:
-            raw_fires = fetch_public_fires_24h(client, bbox=SOUTH_ASIA_BBOX)
+            raw_fires = fetch_public_fires_24h(client, bbox=GLOBAL_BBOX, feeds=GLOBAL_FEEDS)
+        raw_fires = downsample_fires(raw_fires)
         fires = [
             {
                 "lat": f["lat"],
@@ -276,15 +295,23 @@ def build_snapshot(
             wind_seeds = [[c.lat, c.lon] for c in city_list]
 
     city_payloads = [_build_city(envs[city.id], now, hours) for city in city_list]
-    national = _national_summary(city_payloads, hours)
+    india_payloads = [c for c in city_payloads if c["scope"] == "india"]
+    national = _national_summary(india_payloads, hours)
     generated_at = iso_z(datetime.now(timezone.utc))
 
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "meta": {
             "product": "VAYU — India air & fire atlas",
             "mode": "demo-snapshot",
             "dataSource": "demo",
+            "scope": "india+world",
+            "carbon": {
+                "year": carbon["world"]["year"] if carbon else None,
+                "generatedAt": carbon["meta"]["generatedAt"] if carbon else None,
+                "source": "OWID",
+                "licence": "CC BY 4.0",
+            },
             "generatedAt": generated_at,
             "now": iso_z(now),
             "nowIndex": NOW_INDEX,
@@ -308,9 +335,19 @@ def build_snapshot(
                     "surface fields)."
                 ),
                 "weather": "Open-Meteo Forecast API (modelled weather; wind speed in m/s).",
+                "gasModelled": (
+                    "CO₂, CH₄, AOD and dust are modelled CAMS fields from Open-Meteo. AOD is "
+                    "column optical depth, not a surface concentration; world cities are context "
+                    "only and never enter the India national figures."
+                ),
+                "carbon": (
+                    "National CO₂, fuel mix and sector greenhouse-gas totals are annual OWID "
+                    "figures (CC BY 4.0), not city emissions and not a live feed."
+                ),
                 "fires": (
-                    "NASA FIRMS public VIIRS 24h South Asia CSV feeds (NOAA-20, NOAA-21, "
-                    "Suomi-NPP); low-confidence detections removed."
+                    "NASA FIRMS public VIIRS 24h Global CSV feeds (NOAA-20, NOAA-21); "
+                    "low-confidence detections removed and one strongest detection kept per "
+                    "0.5° cell for display."
                 ),
                 "forecastBand": (
                     "Illustrative envelope around the CAMS forecast, not the VAYU LightGBM "
@@ -346,6 +383,12 @@ def build_snapshot(
                     "attribution": "Survey of India aligned boundary, CC-BY-SA 4.0 / ODbL",
                     "retrievedAt": generated_at,
                 },
+                {
+                    "name": "Our World in Data — CO2 and Greenhouse Gas Emissions",
+                    "url": OWID_CO2_URL,
+                    "attribution": "Our World in Data (CO2 dataset and grapher CSVs), CC BY 4.0",
+                    "retrievedAt": generated_at,
+                },
             ],
             "limitations": [
                 (
@@ -370,8 +413,12 @@ def build_snapshot(
                 ),
                 (
                     "The India boundary follows the Survey of India aligned DataMeet layer. "
-                    "Neighbouring country outlines from Natural Earth are simplified context "
-                    "only."
+                    "Neighbouring country outlines and world countries from Natural Earth are "
+                    "simplified context only."
+                ),
+                (
+                    "World cities (scope=world) are context points; national medians, bands and "
+                    "assistant answers cover the 40 Indian cities only."
                 ),
             ],
         },

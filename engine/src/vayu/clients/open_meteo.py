@@ -22,6 +22,10 @@ AIR_VARIABLES = (
     "sulphur_dioxide",
     "ozone",
     "carbon_monoxide",
+    "carbon_dioxide",
+    "methane",
+    "aerosol_optical_depth",
+    "dust",
 )
 WEATHER_VARIABLES = (
     "temperature_2m",
@@ -40,6 +44,10 @@ AIR_FIELD_MAP = {
     "sulphur_dioxide": "so2",
     "ozone": "o3",
     "carbon_monoxide": "co",
+    "carbon_dioxide": "co2_ppm",
+    "methane": "ch4",
+    "aerosol_optical_depth": "aod",
+    "dust": "dust",
 }
 WEATHER_FIELD_MAP = {
     "temperature_2m": "temp",
@@ -101,6 +109,49 @@ def fetch_air_quality(
     return _parse_hourly(response.json(), AIR_VARIABLES)
 
 
+def fetch_air_quality_batch(
+    client: httpx.Client,
+    cities: list[City],
+    *,
+    past_days: int = 2,
+    forecast_days: int = 4,
+    chunk_size: int = 20,
+) -> dict[str, HourlyData]:
+    """Fetch air quality for several cities per request.
+
+    Open-Meteo accepts comma-separated latitude/longitude lists and returns a JSON array in the
+    same order. Requests are chunked so URLs stay short and a single failure does not discard the
+    whole batch.
+    """
+    out: dict[str, HourlyData] = {}
+    for start in range(0, len(cities), chunk_size):
+        chunk = cities[start : start + chunk_size]
+        response = request_with_retry(
+            client,
+            "GET",
+            AIR_URL,
+            params={
+                "latitude": ",".join(f"{c.lat:.4f}" for c in chunk),
+                "longitude": ",".join(f"{c.lon:.4f}" for c in chunk),
+                "hourly": ",".join(AIR_VARIABLES),
+                "past_days": past_days,
+                "forecast_days": forecast_days,
+                "timezone": "UTC",
+            },
+        )
+        payload = response.json()
+        items = payload if isinstance(payload, list) else [payload]
+        if len(items) != len(chunk):
+            raise UpstreamError(
+                f"Open-Meteo batch returned {len(items)} locations for {len(chunk)} requested"
+            )
+        for city, item in zip(chunk, items, strict=True):
+            if not isinstance(item, dict):
+                raise UpstreamError(f"Open-Meteo batch item for {city.id} is not an object")
+            out[city.id] = _parse_hourly(item, AIR_VARIABLES)
+    return out
+
+
 def fetch_weather(
     client: httpx.Client,
     city: City,
@@ -132,9 +183,10 @@ def fetch_environment_for_cities(
     forecast_days: int = 4,
     max_workers: int = 4,
 ) -> dict[str, CityEnvironment]:
-    """Fetch air + weather for every city with bounded concurrency.
+    """Fetch air + weather for every city.
 
-    40 cities means 80 requests. Four workers keeps bursts well under Open-Meteo's 600/min.
+    Air quality is batched (20 cities per request); weather uses four workers. That is about
+    4 + 40 requests for the 96-city atlas, well under Open-Meteo's 600/min.
     ``past_days=3`` guarantees a full 72-hour history for rolling features at issue time, while
     ``forecast_days=4`` covers the +72h target hour regardless of the current UTC hour.
     """
@@ -143,21 +195,50 @@ def fetch_environment_for_cities(
     errors: list[str] = []
     limits = httpx.Limits(max_connections=max_workers, max_keepalive_connections=max_workers)
     with httpx.Client(limits=limits, headers={"User-Agent": "vayu-command/0.1"}) as client:
+        try:
+            air_by_id = fetch_air_quality_batch(
+                client, city_list, past_days=past_days, forecast_days=forecast_days
+            )
+        except Exception as exc:  # fall back to one city per request
+            errors.append(f"air batch: {exc}")
+            air_by_id = {}
 
-        def _one(city: City) -> CityEnvironment:
-            air = fetch_air_quality(client, city, past_days=past_days, forecast_days=forecast_days)
-            weather = fetch_weather(client, city, past_days=past_days, forecast_days=forecast_days)
-            return CityEnvironment(city=city, air=air, weather=weather)
+        def _weather(city: City) -> HourlyData:
+            return fetch_weather(client, city, past_days=past_days, forecast_days=forecast_days)
 
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = {pool.submit(_one, city): city for city in city_list}
-            for future in as_completed(futures):
-                city = futures[future]
-                try:
-                    env = future.result()
-                    results[city.id] = env
-                except Exception as exc:  # keep partial batches usable
-                    errors.append(f"{city.id}: {exc}")
+        if errors:
+            errors.clear()
+
+            def _one(city: City) -> CityEnvironment:
+                air = fetch_air_quality(
+                    client, city, past_days=past_days, forecast_days=forecast_days
+                )
+                weather = fetch_weather(
+                    client, city, past_days=past_days, forecast_days=forecast_days
+                )
+                return CityEnvironment(city=city, air=air, weather=weather)
+
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = {pool.submit(_one, city): city for city in city_list}
+                for future in as_completed(futures):
+                    city = futures[future]
+                    try:
+                        env = future.result()
+                        results[city.id] = env
+                    except Exception as exc:
+                        errors.append(f"{city.id}: {exc}")
+        else:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = {pool.submit(_weather, city): city for city in city_list}
+                for future in as_completed(futures):
+                    city = futures[future]
+                    try:
+                        weather = future.result()
+                        results[city.id] = CityEnvironment(
+                            city=city, air=air_by_id[city.id], weather=weather
+                        )
+                    except Exception as exc:
+                        errors.append(f"{city.id}: {exc}")
     if errors:
         raise UpstreamError(
             f"{len(errors)} of {len(city_list)} cities failed: " + "; ".join(errors[:5])

@@ -3,9 +3,10 @@
 Sources
 - India country boundary: DataMeet ``india-soi.geojson`` (Survey of India aligned).
 - States/UTs: DataMeet ``States/Admin2`` shapefile (ST_NM field).
-- Neighbouring countries: Natural Earth 1:110m admin-0 (public domain), context only.
+- Neighbouring countries and world countries: Natural Earth 1:110m admin-0 (public domain),
+  context only.
 
-The frontend never calls a tile server: these three small GeoJSON files are the entire base map,
+The frontend never calls a tile server: these four small GeoJSON files are the entire base map,
 which keeps the demo free-tier friendly and makes the Survey-of-India alignment explicit.
 """
 
@@ -77,7 +78,7 @@ def build_geo(
     *,
     client: httpx.Client | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Download (if needed) sources and write the three frontend GeoJSON layers."""
+    """Download (if needed) sources and write the four frontend GeoJSON layers."""
     cache = Path(cache_dir)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -165,6 +166,44 @@ def build_geo(
         neighbors_out = out / "neighbors.geojson"
         neighbors_out.write_text(json.dumps(neighbors_fc, separators=(",", ":")), encoding="utf-8")
 
+        # 4. All countries at 1:110m for the globe and the carbon view. ISO_A3 is "-99" for a
+        #    few Natural Earth entities (e.g. France, Norway); fall back to ADM0_A3 there.
+        world_features: list[dict[str, Any]] = []
+        for feature in world.get("features", []):
+            if not feature.get("geometry"):
+                continue
+            props = feature.get("properties", {})
+            geometry = shape(feature["geometry"])
+            if geometry.is_empty or not geometry.is_valid:
+                geometry = geometry.buffer(0)
+            if geometry.is_empty:
+                continue
+            iso3 = str(props.get("ISO_A3") or "").strip()
+            if not iso3 or iso3 == "-99":
+                iso3 = str(props.get("ADM0_A3") or "").strip()
+            iso2 = str(props.get("ISO_A2") or "").strip()
+            world_features.append(
+                _feature(
+                    geometry,
+                    {
+                        "name": str(props.get("ADMIN") or props.get("NAME") or ""),
+                        "iso3": iso3,
+                        "iso2": "" if iso2 == "-99" else iso2,
+                        "continent": str(props.get("CONTINENT") or ""),
+                    },
+                    tolerance=0.04,
+                )
+            )
+        world_fc = {
+            "type": "FeatureCollection",
+            "features": sorted(
+                world_features,
+                key=lambda f: (f["properties"]["iso3"], f["properties"]["name"]),
+            ),
+        }
+        world_out = out / "world-countries.geojson"
+        world_out.write_text(json.dumps(world_fc, separators=(",", ":")), encoding="utf-8")
+
         summary = {
             "india": {"path": str(india_out), "bytes": india_out.stat().st_size, "features": 1},
             "states": {
@@ -176,6 +215,11 @@ def build_geo(
                 "path": str(neighbors_out),
                 "bytes": neighbors_out.stat().st_size,
                 "features": len(neighbor_features),
+            },
+            "world": {
+                "path": str(world_out),
+                "bytes": world_out.stat().st_size,
+                "features": len(world_features),
             },
         }
         return summary

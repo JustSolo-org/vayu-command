@@ -43,6 +43,10 @@ OBS_FIELDS = (
     "wind_dir",
     "rain",
     "pressure",
+    "co2_ppm",
+    "ch4",
+    "aod",
+    "dust",
 )
 LOOKBACK_HOURS = 48
 
@@ -77,10 +81,11 @@ def _lookup(
     times = [parse_utc(t) for t in hourly.times]
     out: dict[datetime, dict[str, Any]] = {}
     for index, ts in enumerate(times):
-        out[ts] = {
-            internal: hourly.columns[upstream][index]
-            for upstream, internal in upstream_to_internal.items()
-        }
+        row: dict[str, Any] = {}
+        for upstream, internal in upstream_to_internal.items():
+            values = hourly.columns.get(upstream)
+            row[internal] = values[index] if values is not None and index < len(values) else None
+        out[ts] = row
     return out
 
 
@@ -186,7 +191,16 @@ def build_station_rows(
 
 def _city_rows() -> list[dict[str, Any]]:
     return [
-        {"id": c.id, "name": c.name, "state": c.state, "lat": c.lat, "lon": c.lon} for c in CITIES
+        {
+            "id": c.id,
+            "name": c.name,
+            "state": c.state,
+            "country": c.country,
+            "region": c.region,
+            "lat": c.lat,
+            "lon": c.lon,
+        }
+        for c in CITIES
     ]
 
 
