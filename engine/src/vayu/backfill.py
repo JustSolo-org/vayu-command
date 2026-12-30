@@ -101,7 +101,9 @@ def _hourly_frame(
         raw = hourly.get(upstream)
         if raw is None:
             raw = [None] * len(times)
-        cleaned, _issues = clean_series(internal, list(raw))
+        # The archive uses "rh" for the model panel; validation registers it as "humidity".
+        validate_as = "humidity" if internal == "rh" else internal
+        cleaned, _issues = clean_series(validate_as, list(raw))
         data[internal] = cleaned
     return pd.DataFrame(data)
 
