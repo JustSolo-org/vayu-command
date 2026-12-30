@@ -70,7 +70,12 @@ jobs:
                   print(f"segment[{i}]: {redact(part)!r}")
           print("query string present:", "?" in raw)
           url = os.environ.get("SUPABASE_URL", "")
+          from urllib.parse import urlsplit
+          u = urlsplit(url)
+          host = u.hostname or ""
+          host_red = re.sub(r"[a-z0-9]{20}(\..*)$", r"<ref>\1", host)
           print("SUPABASE_URL: length", len(url), "starts https://", url.startswith("https://"), "ends .supabase.co", url.rstrip("/").endswith(".supabase.co"), "has whitespace", url != url.strip())
+          print("SUPABASE_URL parse: scheme", u.scheme, "host", host_red, "port", u.port, "path", u.path, "has_query", bool(u.query), "has_fragment", bool(u.fragment))
           for name in ("SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"):
               v = os.environ.get(name, "")
               print(f"{name}: length {len(v)}, jwt-like parts {v.count('.') + 1 if v else 0}, starts eyJ {v.startswith('eyJ')}, starts sb_ {v.startswith('sb_')}, has whitespace {v != v.strip()}")
@@ -120,6 +125,11 @@ jobs:
           def check(name, ok, detail):
               results.append(ok)
               print(f"{'PASS' if ok else 'FAIL'}  {name}  -- {detail}")
+
+          # 0. first-request diagnostic: show the status and a short body snippet.
+          status, body = call("GET", "/observations?select=city_id,co2_ppm,ch4,aod,dust&limit=1", anon)
+          print("diag first GET:", status, body[:300].replace("\n", " "))
+          body = ""
 
           # 1. anon can read the tables the browser reads, including the new columns.
           status, body = call("GET", "/observations?select=city_id,co2_ppm,ch4,aod,dust&limit=1", anon)
