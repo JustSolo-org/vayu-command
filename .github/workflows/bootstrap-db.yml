@@ -104,7 +104,10 @@ jobs:
           import json, os, sys, urllib.error, urllib.request
           from datetime import datetime, timezone
 
-          base = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1"
+          url = os.environ["SUPABASE_URL"].strip().rstrip("/")
+          if url.endswith("/rest/v1"):
+              url = url[: -len("/rest/v1")].rstrip("/")
+          base = url + "/rest/v1"
           anon = os.environ["SUPABASE_ANON_KEY"]
           service = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 

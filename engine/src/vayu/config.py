@@ -9,6 +9,14 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
+def _supabase_url(raw: str) -> str:
+    """Bare project origin: tolerate a trailing slash or a pasted `/rest/v1`."""
+    url = raw.strip().rstrip("/")
+    if url.endswith("/rest/v1"):
+        url = url[: -len("/rest/v1")].rstrip("/")
+    return url
+
+
 def _bool(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -32,7 +40,7 @@ class Settings:
         root = PROJECT_ROOT
         data_dir = Path(os.getenv("VAYU_DATA_DIR", root / "data"))
         return cls(
-            supabase_url=(os.getenv("SUPABASE_URL") or "").rstrip("/") or None,
+            supabase_url=_supabase_url(os.getenv("SUPABASE_URL") or "") or None,
             supabase_service_role_key=os.getenv("SUPABASE_SERVICE_ROLE_KEY") or None,
             openaq_api_key=os.getenv("OPENAQ_API_KEY") or None,
             firms_map_key=os.getenv("FIRMS_MAP_KEY") or None,
