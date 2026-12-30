@@ -47,6 +47,30 @@ jobs:
           done
           exit "$missing"
 
+      - name: Diagnose connection URI shape (never prints the password)
+        run: |
+          python - <<'PY'
+          import os, re
+          raw = os.environ.get("SUPABASE_DB_URL", "")
+          print("length:", len(raw))
+          print("has whitespace at ends:", raw != raw.strip())
+          print("has newline:", ("\r" in raw) or ("\n" in raw))
+          print("placeholder or brackets left:", "[YOUR-PASSWORD]" in raw, "[" in raw, "]" in raw)
+          print("starts with postgresql://:", raw.startswith("postgresql://"), "postgres://:", raw.startswith("postgres://"))
+          body = raw.split("://", 1)[1] if "://" in raw else raw
+          authority = re.split(r"[/?#]", body, 1)[0]
+          print("authority '@' count:", authority.count("@"), " ':' count:", authority.count(":"))
+          def redact(s):
+              return re.sub(r"(postgres)\.([a-z0-9]{10,})", r"\1.<ref>", s)
+          for i, part in enumerate(authority.split("@")):
+              if ":" in part:
+                  user, pw = part.split(":", 1)
+                  print(f"segment[{i}]: user={redact(user)!r} password_present={bool(pw)} password_len={len(pw)}")
+              else:
+                  print(f"segment[{i}]: {redact(part)!r}")
+          print("query string present:", "?" in raw)
+          PY
+
       - name: Make sure psql is available
         run: |
           if ! command -v psql >/dev/null; then
