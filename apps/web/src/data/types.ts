@@ -15,6 +15,10 @@ export type SeriesKey =
   | 'so2'
   | 'o3'
   | 'co'
+  | 'co2Ppm'
+  | 'ch4'
+  | 'aod'
+  | 'dust'
   | 'temp'
   | 'humidity'
   | 'windSpeed'
@@ -29,6 +33,9 @@ export interface City {
   id: string;
   name: string;
   state: string;
+  country?: string;
+  region?: string | null;
+  scope?: 'india' | 'world';
   lat: number;
   lon: number;
   series: CitySeries;
@@ -66,6 +73,8 @@ export interface Provenance {
   airQuality: string;
   weather: string;
   fires: string;
+  gasModelled?: string;
+  carbon?: string;
   forecastBand: string;
   boundaries: string;
 }
@@ -74,6 +83,13 @@ export interface Meta {
   product: string;
   mode: string;
   dataSource: string;
+  scope?: string;
+  carbon?: {
+    year: number | null;
+    generatedAt: string | null;
+    source: string;
+    licence: string;
+  };
   generatedAt: string;
   now: string;
   nowIndex: number;
