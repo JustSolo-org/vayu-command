@@ -158,7 +158,11 @@ jobs:
 
           # 3. the five fixed-query RPCs answer the anon key; nothing else is exposed.
           status, body = call("POST", "/rpc/assistant_top_cities", anon, {"p_limit": 3})
-          check("anon EXECUTE assistant_top_cities", status == 200 and body.strip().startswith("["), f"HTTP {status}")
+          ok = status == 200
+          if ok:
+              payload = json.loads(body)
+              ok = payload.get("kind") == "top_cities" and isinstance(payload.get("cities"), list)
+          check("anon EXECUTE assistant_top_cities", ok, f"HTTP {status}")
           status, body = call("POST", "/rpc/assistant_national_pulse", anon, {})
           check("anon EXECUTE assistant_national_pulse", status == 200, f"HTTP {status}")
           status, body = call("POST", "/rpc/assistant_city_snapshot", anon, {"p_city": "kolkata"})
