@@ -65,7 +65,10 @@ jobs:
         run: |
           python - <<'PY'
           import json, os, sys, urllib.request
-          url = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1/atlas_freshness?select=*"
+          base = os.environ["SUPABASE_URL"].strip().rstrip("/")
+          if base.endswith("/rest/v1"):
+              base = base[: -len("/rest/v1")].rstrip("/")
+          url = base + "/rest/v1/atlas_freshness?select=*"
           req = urllib.request.Request(url, headers={
               "apikey": os.environ["SUPABASE_ANON_KEY"],
               "Authorization": "Bearer " + os.environ["SUPABASE_ANON_KEY"],
