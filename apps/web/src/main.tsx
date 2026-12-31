@@ -12,6 +12,7 @@ import './styles/base.css';
 import './styles/chrome.css';
 import './styles/panel.css';
 import './styles/overlay.css';
+import './styles/globe.css';
 import './styles/mobile.css';
 import App from './App';
 

@@ -4,9 +4,10 @@ An interactive 3D atlas of hourly PM2.5 across 40 Indian cities, satellite fire 
 48-hour air origins, and a clearly labelled forecast band — built on public feeds, a zero-cost
 serverless data plane, and a cartographic interface rather than a dashboard template.
 
-**Next phase (accepted direction, not built yet):** a Three.js globe, a pollutant lens (PM10, NO₂,
-SO₂, O₃, CO, CO₂, CH₄, AOD alongside PM2.5), a national carbon lens from Our World in Data, and
-world-city context. [`docs/PROJECT.md`](docs/PROJECT.md) tells the whole project in one place;
+**Next phase (in progress):** the Three.js globe shell shipped on Day 4 (default view, with a
+Globe / Map switch); the pollutant lens (PM10, NO₂, SO₂, O₃, CO, CO₂, CH₄, AOD alongside PM2.5),
+the national carbon lens from Our World in Data and the animated globe marks are still planned.
+[`docs/PROJECT.md`](docs/PROJECT.md) tells the whole project in one place;
 [`docs/internship/15-DAY-PLAN.md`](docs/internship/15-DAY-PLAN.md) is the 15-day delivery plan.
 
 - **Project document:** [`docs/PROJECT.md`](docs/PROJECT.md) — scope, data, architecture, honesty rules, status
@@ -20,16 +21,16 @@ world-city context. [`docs/PROJECT.md`](docs/PROJECT.md) tells the whole project
 
 | Path | What it is |
 | --- | --- |
-| `apps/web/` | React 19 + Vite + TypeScript app. MapLibre GL 6 + deck.gl 10 (`ColumnLayer`, `ScatterplotLayer`, `TripsLayer`), custom vector style, paper field card, modes, timeline, search, mobile sheet/drawer |
-| `engine/` | Python ≥ 3.10 data engine (`vayu`): hourly ingest, validation, clients (Open-Meteo, FIRMS, OpenAQ), trajectory math, features, quantile LightGBM training/inference, snapshot + geo builders, backfill, retention |
-| `apps/web/public/data/demo.json` | Real-feeds snapshot pulled 27 Dec 2026 (Open-Meteo CAMS + weather, NASA FIRMS) with explicit provenance and an **illustrative** forecast band |
-| `apps/web/public/geo/` | Survey-of-India aligned India boundary via DataMeet, state lines, simplified neighbours (Natural Earth) |
+| `apps/web/` | React 19 + Vite + TypeScript app. Default Three.js globe shell (lazy React Three Fiber + three-globe chunk, DAY 4) with a Globe / Map switch; Map view keeps MapLibre GL 6 + deck.gl 10 (`ColumnLayer`, `ScatterplotLayer`, `TripsLayer`), paper field card, modes, timeline, search, mobile sheet/drawer |
+| `engine/` | Python ≥ 3.10 data engine (`vayu`): hourly ingest, validation, clients (Open-Meteo, FIRMS, OpenAQ), trajectory math, features, quantile LightGBM training/inference, snapshot v2 + carbon + geo builders, backfill, retention |
+| `apps/web/public/data/` | `demo.json` snapshot v2 built 30 Dec 2026 from live feeds (96 cities, CO₂/CH₄/AOD/dust, global FIRMS, 7,067 downsampled fires) and `carbon.json` (OWID, 220 countries); explicit provenance and an **illustrative** forecast band |
+| `apps/web/public/geo/` | Survey-of-India aligned India boundary via DataMeet, state lines, simplified neighbours and `world-countries.geojson` (Natural Earth 110m, 177 features) |
 | `supabase/migrations/0001_init.sql` | Tables, indexes, read-only RLS, fixed-query assistant RPCs, freshness view |
 | `.github/workflows/` | `hourly.yml` (cron ingest → retention → freshness assertion) and `ci.yml` (web build, engine lint + tests) |
 | `assistant/` | Local Ollama assistant limited to five fixed read-only RPCs + 30-question evaluation set |
 | `vercel.json`, `models/README.md`, `docs/` | Deploy config, model artefact contract, documentation |
 | `docs/PROJECT.md`, `docs/internship/` | One-place project document; 15-day plan with gates and evidence; daily report template |
-| `THIRD_PARTY_NOTICES.md` | MIT notices for the globe code cleared for reuse (`three-globe`, `cobe`, `github-globe`); nothing copied yet |
+| `THIRD_PARTY_NOTICES.md` | MIT notices: `three-globe` and vendored `cobe` in use; `github-globe` cleared but no code copied yet |
 | `scripts/qa.mjs` | Playwright screenshot + interaction QA for desktop and mobile |
 
 ## Quick start (frontend, demo snapshot)
@@ -95,27 +96,33 @@ python assistant/eval/run_eval.py
 It needs the SQL migration applied (for the five RPCs) and never receives the service-role key.
 See [`assistant/README.md`](assistant/README.md).
 
-## Planned next phase — globe, pollutants, carbon (not built yet)
+## Globe shell and next phase
+
+**Built on Day 4 — globe shell (default view):** lazy Three.js + React Three Fiber + `three-globe`
+chunk (622.82 kB gzip) with ink sphere, copper rim, paper India polygon, dot-grain world land,
+graticule, sun terminator from the selected hour, city points, global fire dots, drag inertia and
+slow idle spin; Globe / Map switch in the map toolbar; error boundary falls back to the Map view;
+cobe vendored for the boot glyph and About emblem. Map view keeps the complete India atlas.
+See `ARCHITECTURE.md` §9.9 and [ADR 0007](docs/adr/0007-globe-renderer-and-mit-reuse.md).
+
+**Still planned (not built yet):**
 
 | Planned | What it will add | Where it is specified |
 | --- | --- | --- |
-| Globe view | Lazy Three.js + React Three Fiber + `three-globe` chunk as the default view; the MapLibre atlas stays as the Map view and fallback | `ARCHITECTURE.md` §9.9, [ADR 0007](docs/adr/0007-globe-renderer-and-mit-reuse.md) |
-| Animated marks | Rising particle plumes for city pollution, fire embers, wind flow threads, trajectory smoke thread, emission fountains, sector fan | `ARCHITECTURE.md` §9.9, [`docs/DESIGN.md`](docs/DESIGN.md) |
-| Pollutant lens | Selector for PM2.5, PM10, NO₂, SO₂, O₃, CO, CO₂, CH₄, AOD; pollutant fingerprint on the field card | [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md), `docs/DATA_CONTRACTS.md` §9.4 |
+| Animated marks | Rising particle plumes for city pollution, wind flow threads, trajectory smoke thread, emission fountains, sector fan | `ARCHITECTURE.md` §9.9, [`docs/DESIGN.md`](docs/DESIGN.md) |
+| Pollutant lens | Selector for PM2.5, PM10, NO₂, SO₂, O₃, CO, CO₂, CH₄, AOD; pollutant fingerprint on the field card; globe picking | [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md), `docs/DATA_CONTRACTS.md` §9.4 |
 | Carbon lens | Country fills (total CO₂ ↔ per capita), fuel mix, sector split, CountryCard with year and source; static `carbon.json` from OWID | ADR 0008, `docs/DATA_CONTRACTS.md` §9.3 |
-| Data expansion | Extended CAMS variables, ~40–60 world cities, global FIRMS (deduped, downsampled), Natural Earth 110m, demo snapshot v2 | [`15-day plan`](docs/internship/15-DAY-PLAN.md) Day 3 |
 
-Nothing in this table is in the current build: no globe chunk, pollutant selector, carbon file or
-reused third-party code exists in the repository yet. MIT reuse is cleared in
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+The data side (world cities, extended CAMS gases, global FIRMS, OWID `carbon.json`, snapshot v2) is
+built; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the reused code.
 
 ## What is real, what is illustrative
 
 - **Real data:** the demo snapshot (v2, 30 Dec 2026) is fetched from live Open-Meteo (CAMS air
   quality incl. CO₂/CH₄/AOD/dust + weather) for 96 cities, global NASA FIRMS VIIRS feeds (NOAA-20 /
   NOAA-21, downsampled) and Our World in Data CO₂/sector CSVs (`carbon.json`, CC BY 4.0). Nothing
-  in `demo.json` or `carbon.json` is hand-written mock data. The web app still shows the 40 Indian
-  cities; world cities wait for the globe (Day 4+).
+  in `demo.json` or `carbon.json` is hand-written mock data. The globe shows the 96 cities and
+  global fires; the Map view, watchlist and search stay India-only (40 cities).
 - **Air and weather values are modelled fields**, not CPCB monitor readings. Ground stations live in
   a separate table (`station_readings`).
 - **The demo forecast band is illustrative:** an envelope around the CAMS forecast that widens with
@@ -134,8 +141,8 @@ reused third-party code exists in the repository yet. MIT reuse is cleared in
 - **Deployment status:** Supabase migration and RLS checks passed live (30 Dec 2026, 20/20); the
   hourly workflow ran green manually (7,105 rows, 40 cities) and the scheduled `:17` tick is live.
   `vercel.json` is written but the public demo is not deployed yet (Day 8); no LightGBM model is
-  committed; the live assistant path needs Ollama. The globe, pollutant selector and carbon lens
-  are still specified but not built (Days 4–8). Details in
+  committed; the live assistant path needs Ollama. The globe shell shipped Day 4; the pollutant
+  selector, animated marks and carbon lens are still planned (Days 5–8). Details in
   [`ARCHITECTURE.md` §18](ARCHITECTURE.md#18-what-was-verified-and-what-still-needs-a-live-account).
 
 ## Attribution
@@ -147,9 +154,10 @@ MapLibre GL; layers: deck.gl. Fonts via Fontsource (Bricolage Grotesque, IBM Ple
 Mono, Noto Sans Devanagari).
 
 Data: Our World in Data CO₂ dataset and sector CSV (CC BY 4.0); Natural Earth 1:110m countries
-(public domain, `world-countries.geojson`). Planned (not yet in the bundle): globe rendering with
-three.js, React Three Fiber and `three-globe`, with adapted code from `cobe` and `github-globe`
-(all MIT — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
+(public domain, `world-countries.geojson`). Globe rendering: three.js, React Three Fiber and
+`three-globe` (MIT), with a vendored `cobe` (MIT) for the boot glyph and About emblem;
+`github-globe` (MIT) is cleared for reuse but no code from it has been copied yet — see
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Licence
 

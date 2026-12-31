@@ -50,14 +50,14 @@ resulting architecture.
 | Data engine (`engine/`) | **Built & verified** | 36 pytest tests pass (Day 3), ruff check + format clean, snapshot v2 pulled from live feeds |
 | Demo dataset (`apps/web/public/data/demo.json`) | **Built from real feeds (v2, Day 3)** | `meta.now = 2026-12-30T17:00:00Z`, 96 cities (40 India + 56 world), 121 hourly slots, 7,067 downsampled global FIRMS detections, 72 wind seeds; `carbon.json` 220 countries (OWID, 2025) |
 | Geo assets (`apps/web/public/geo/*.geojson`) | **Built** | DataMeet `india-soi` (SoI-aligned), states, Natural Earth neighbours, and `world-countries.geojson` (177 features, Day 3) |
-| 3D atlas (`apps/web/`) | **Built & verified in headless Chromium** | `npm run build` clean; Playwright desktop + mobile screenshots; interactions exercised (§9); loader still shows the 40 India cities only |
+| Web app (`apps/web/`) | **Built & verified in headless Chromium** | Globe is the default view (Day 4); Map view keeps the 40-city India atlas, search, Origins and Forecast; `npm run build` clean; Playwright desktop + mobile screenshots, zero console errors |
 | Supabase schema (`supabase/migrations/0001_init.sql`) | **Applied & verified live (Day 1)** | `bootstrap-db.yml` run 52805426887: migration applied, 20/20 RLS/grant/RPC checks passed; anon reads 200, anon writes 401 |
-| Hourly workflow (`.github/workflows/hourly.yml`) | **Live** | Manual run 52806042757 green (17:47Z 30 Dec 2026): 7,105 rows written, 40 cities; scheduled tick at `:17` |
+| Hourly workflow (`.github/workflows/hourly.yml`) | **Live; scheduled ticks succeeding** | Manual run 52806042757 green (17:47Z 30 Dec 2026, 7,105 rows, 40 cities); scheduled successes: 52843724182 (30 Dec 21:29Z), 52889160564 (31 Dec 02:49Z), 52954171654 (31 Dec 11:12Z) — G1 satisfied |
 | CI (`.github/workflows/ci.yml`), `vercel.json` | **CI green; Vercel not deployed yet** | Push CI passed; Vercel deploy scheduled Day 8 (G2) |
 | Local assistant (`assistant/`) | **Code + eval harness built; offline selftests pass** | 18 assistant checks + eval-harness selftest; a live run needs Ollama and a Supabase project |
 | LightGBM models (`models/`) | **Pipeline built; no model committed** | `vayu backfill → build-panel → train` works; `ingest-hourly` skips forecasts cleanly if `manifest.json` is absent, and the UI says so |
-| Globe, pollutant lens, carbon lens (§9.9) | **Planned — not built** | Accepted direction; spec in §9.9, ADRs 0007–0008; no globe chunk, carbon file or reused code exists in the repository yet |
-| Extended data (world cities, CO₂ / CH₄ / AOD / dust, OWID carbon, global FIRMS) | **Probed live; not in the engine yet** | Feed probes of 27 Dec 2026 succeeded (see [`docs/PROJECT.md`](docs/PROJECT.md) §4); the snapshot v2 contract is drafted in `docs/DATA_CONTRACTS.md` §9 |
+| Globe shell (§9.9, Day 4) | **Built & verified in headless Chromium; lenses and globe marks not built yet** | Lazy `GlobeScene` chunk (2,190.31 kB / 622.82 kB gzip, under the 700 kB budget): ink sphere, copper rim, paper India + dot-grain world, graticule, sun terminator, global fires, city points, orbit inertia + idle spin, Globe / Map switch, error boundary fallback to Map. Playwright 1440×900 and 390×844 screenshots; `window.__VAYU_DEBUG__.view === 'globe'`; zero console errors. Pollutant selector, plumes, wind/trajectory marks, carbon lens, CountryCard and picking remain planned (Days 5–7) |
+| Extended data (world cities, CO₂ / CH₄ / AOD / dust, OWID carbon, global FIRMS) | **In the engine and snapshot v2 (Day 3)** | 96 cities (40 India + 56 world), gas series in `demo.json`, `carbon.json` (220 countries, OWID 2025 / gas 2024 / sectors 2023), global FIRMS downsampled to 7,067 fires, `world-countries.geojson` (177 features); engine 36 tests pass |
 
 ---
 
@@ -164,7 +164,7 @@ flowchart TB
     LOAD[data/loadData.ts<br/>demo ⇄ Supabase adapter]
     APP[App.tsx<br/>modes · clock · selection · layers]
     MAP[components/MapScene.tsx<br/>MapLibre + MapLibreOverlay + rAF clock]
-    GLOBE[globe/GlobeScene.tsx<br/>lazy Three.js + R3F + three-globe<br/>planned]
+    GLOBE[globe/GlobeScene.tsx<br/>lazy Three.js + R3F + three-globe<br/>shell built Day 4; lenses planned]
     UI[LeftPanel · FieldCard · Timeline<br/>TopBar · SearchPalette · AboutModal<br/>+ CountryCard · pollutant selector · planned]
     LIB[lib/wind.ts · lib/national.ts · lib/format.ts]
     APP --> MAP & UI & LIB

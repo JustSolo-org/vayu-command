@@ -1013,7 +1013,9 @@ export function MapScene({
   useEffect(() => {
     const w = window as unknown as DebugWindow;
     w.__VAYU_DEBUG__ = {
+      ...(w.__VAYU_DEBUG__ ?? {}),
       ready,
+      view: 'map',
       layerIds: builtLayers.map((layer) => layer.id),
       hourIdx,
       nowIdx,

@@ -3,19 +3,18 @@
 VAYU's own code is MIT-licensed (see `README.md`). This file records third-party source code that
 VAYU **reuses, copies or adapts**, with the licence and copyright notice each one requires.
 
-> **Status (27 Dec 2026):** the repositories below are cleared for reuse by
-> [ADR 0007](docs/adr/0007-globe-renderer-and-mit-reuse.md), but **no third-party source has been
-> copied into this repository yet**. The entries are recorded now so the notices are already in
-> place on the day the globe renderer lands. When code is added, update the "Where used" column in
-> the same commit.
+> **Status (31 Dec 2026):** `three-globe` and the vendored `cobe` subset are now in use (Day 4
+> globe shell, boot glyph and About panel). `github-globe` is cleared but **no code from it has
+> been copied yet** — the current rim-glow, night-side and fire layers are original shaders. If
+> any `github-globe` code is adapted later, add the header below in the same commit.
 
 ## Cleared for reuse
 
-| Repo | Licence | Copyright | Planned use | Where it will live |
+| Repo | Licence | Copyright | Use | Where it lives |
 | --- | --- | --- | --- | --- |
-| [`vasturiano/three-globe`](https://github.com/vasturiano/three-globe) | MIT | © 2019 Vasco Asturiano | Globe surface, country polygon tessellation, paths, rings, labels and HTML markers | npm dependency `three-globe@2.45.7` inside the React Three Fiber globe chunk |
-| [`shuding/cobe`](https://github.com/shuding/cobe) | MIT | © 2021 Shu Ding | Dotted-continent dot matrix and drag momentum for the boot glyph and About panel (≈ 5 KB) | Vendored subset under `apps/web/src/vendor/cobe/` with this licence beside it |
-| [`janarosmonaliev/github-globe`](https://github.com/janarosmonaliev/github-globe) | MIT | © 2021 Zhanarbek Osmonaliev | Glow-mesh shader, light rig, arc arrival easing and landing ring pulse, adapted to VAYU's palette | Adapted components under `apps/web/src/globe/` with a header on each file |
+| [`vasturiano/three-globe`](https://github.com/vasturiano/three-globe) | MIT | © 2019 Vasco Asturiano | Globe sphere, India polygon, country dot-grain hexes, graticule, atmosphere and city points | npm dependency `three-globe@2.45.7`, configured in `apps/web/src/globe/GlobeScene.tsx` |
+| [`shuding/cobe`](https://github.com/shuding/cobe) | MIT | © 2021 Shu Ding | Dotted-continent boot glyph and About-panel emblem | Vendored under `apps/web/src/vendor/cobe/` (`index.js` + `LICENSE`), used by `apps/web/src/components/CobeGlyph.tsx` |
+| [`janarosmonaliev/github-globe`](https://github.com/janarosmonaliev/github-globe) | MIT | © 2021 Zhanarbek Osmonaliev | Glow-mesh shader, light rig, arc arrival easing and landing ring pulse, adapted to VAYU's palette — **not copied yet** | Future adapted components under `apps/web/src/globe/` with a header on each file |
 
 Reference only — **no code is copied** from
 [`vasturiano/globe.gl`](https://github.com/vasturiano/globe.gl) (MIT, © 2019 Vasco Asturiano); it
@@ -39,9 +38,8 @@ are small and are written in-house if used at all.
 
 Packages installed from npm (`three`, `@react-three/fiber`, `three-globe`, `maplibre-gl`, `deck.gl`,
 `react`, …) ship their own licence files in `node_modules/`; `package-lock.json` pins the exact
-version. The planned new packages are `three@0.188.0`, `@react-three/fiber@9.8.2`,
-`three-globe@2.45.7`, `@types/three@0.188.0` (versions checked 27 Dec 2026). They are not in
-`package.json` yet.
+version. Installed for the globe shell: `three@0.188.0`, `@react-three/fiber@9.8.2`,
+`three-globe@2.45.7` and dev types `@types/three@0.188.0` (in `apps/web/package.json`).
 
 ## Rules for adapted files
 
@@ -55,7 +53,7 @@ version. The planned new packages are `three@0.188.0`, `@react-three/fiber@9.8.2
 
 2. A vendored folder keeps the upstream `LICENSE` file beside the code, unmodified.
 3. Scope changes to the "Where used" column here in the same commit as the code.
-4. The About / Method modal adds a short "Third-party code" credit line once the globe ships.
+4. The About / Method modal carries a short "Third-party code" credit line (added Day 4 with the globe shell).
 5. An outbound link or visible credit also satisfies the attribution spirit of the MIT licence for
    the adapted UI components.
 

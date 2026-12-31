@@ -1,0 +1,94 @@
+/* VAYU — globe view (lazy Three.js chunk) */
+
+.globe-scene {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 70% 64% at 58% 46%, rgba(22, 67, 68, 0.5) 0%, transparent 62%),
+    radial-gradient(ellipse 60% 80% at 50% 55%, rgba(8, 38, 43, 0.2) 0%, rgba(3, 14, 17, 0.72) 100%),
+    #05171b;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.globe-scene.is-dragging {
+  cursor: grabbing;
+}
+
+.globe-scene canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  outline: none;
+}
+
+.globe-scene__stars {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.7;
+  background-image:
+    radial-gradient(1px 1px at 12% 18%, rgba(234, 226, 207, 0.5) 50%, transparent 52%),
+    radial-gradient(1px 1px at 78% 12%, rgba(234, 226, 207, 0.42) 50%, transparent 52%),
+    radial-gradient(1px 1px at 86% 68%, rgba(127, 214, 194, 0.32) 50%, transparent 52%),
+    radial-gradient(1px 1px at 24% 76%, rgba(234, 226, 207, 0.3) 50%, transparent 52%),
+    radial-gradient(1px 1px at 42% 8%, rgba(234, 226, 207, 0.35) 50%, transparent 52%),
+    radial-gradient(1px 1px at 63% 86%, rgba(234, 226, 207, 0.28) 50%, transparent 52%);
+}
+
+.globe-scene__vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(ellipse 92% 86% at 54% 48%, transparent 46%, rgba(2, 10, 13, 0.62) 100%);
+}
+
+.globe-scene__loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.globe-scene__credit {
+  position: absolute;
+  right: 22px;
+  bottom: 16px;
+  z-index: 5;
+  max-width: 360px;
+  margin: 0;
+  text-align: right;
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: rgba(234, 226, 207, 0.44);
+  pointer-events: none;
+}
+
+.cobe-glyph {
+  display: block;
+  flex-shrink: 0;
+}
+
+.boot .cobe-glyph {
+  margin: 0 auto 6px;
+}
+
+.modal__glyph {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+@media (max-width: 1100px) {
+  .globe-scene__credit {
+    display: none;
+  }
+}

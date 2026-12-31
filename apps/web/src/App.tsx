@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Component,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { loadAtlasData, type LoadedData } from './data/loadData';
 import type { AtlasData, LayerState, Mode } from './data/types';
 import { bandForPm25 } from './data/aqi';
@@ -21,7 +31,29 @@ import { FieldCard } from './components/FieldCard';
 import { Timeline } from './components/Timeline';
 import { SearchPalette } from './components/SearchPalette';
 import { AboutModal } from './components/AboutModal';
-import { MapToolbar } from './components/MapToolbar';
+import { MapToolbar, type AtlasView } from './components/MapToolbar';
+import { CobeGlyph } from './components/CobeGlyph';
+
+const GlobeScene = lazy(() => import('./globe/GlobeScene'));
+
+class GlobeBoundary extends Component<
+  { children: ReactNode; onError(): void },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch() {
+    this.props.onError();
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
 
 type LoadState =
   | { status: 'loading' }
@@ -89,10 +121,10 @@ function BootScreen() {
     <div className="boot" role="status" aria-live="polite">
       <div className="boot__grid" aria-hidden="true" />
       <div className="boot__inner">
-        <VayuMark size={46} />
+        <CobeGlyph size={64} />
         <p className="boot__word">VAYU</p>
         <p className="boot__deva" lang="hi">वायु</p>
-        <p className="boot__copy">Reading the wind, the smoke and the air over 40 Indian cities…</p>
+        <p className="boot__copy">Reading the wind, the smoke and the air over India and the world…</p>
         <div className="boot__bar" aria-hidden="true">
           <span />
         </div>
@@ -120,11 +152,24 @@ function ErrorScreen({ message }: { message: string }) {
 
 function AtlasView({ loaded }: { loaded: LoadedData }) {
   const { data, origin, warning } = loaded;
-  const { meta, cities, fires } = data;
+  const { meta, fires } = data;
   const { hours, nowIndex: nowIdx } = meta;
   const ranges = useModeRanges(data);
   const reduceMotion = usePrefersReducedMotion();
   const isMobile = useMediaQuery('(max-width: 1100px)');
+
+  const indiaCities = useMemo(
+    () => data.cities.filter((city) => (city.scope ?? 'india') === 'india'),
+    [data.cities],
+  );
+  const indiaData = useMemo(() => ({ ...data, cities: indiaCities }), [data, indiaCities]);
+  const cities = indiaCities;
+
+  const [view, setView] = useState<AtlasView>('globe');
+  const [globeFailed, setGlobeFailed] = useState(false);
+  const [globeReady, setGlobeReady] = useState(false);
+  const [globeKey, setGlobeKey] = useState(0);
+  const effectiveView: AtlasView = globeFailed ? 'map' : view;
 
   const [mode, setMode] = useState<Mode>('atlas');
   const [hourIdx, setHourIdx] = useState(nowIdx);
@@ -280,6 +325,49 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
     setMapReady(true);
   }, []);
 
+  const handleGlobeReady = useCallback(() => {
+    setGlobeReady(true);
+  }, []);
+
+  const handleGlobeError = useCallback(() => {
+    setGlobeFailed(true);
+    setGlobeReady(false);
+    setView('map');
+    setMapReady(false);
+    setAnnouncement('The globe view is unavailable. Showing the map view instead.');
+  }, []);
+
+  const switchView = useCallback(
+    (next: AtlasView) => {
+      if (next === view && !(next === 'globe' && globeFailed)) return;
+      setView(next);
+      setCitiesOpen(false);
+      setSheetOpen(false);
+      setPaletteOpen(false);
+      const w = window as unknown as { __VAYU_DEBUG__?: Record<string, unknown> };
+      w.__VAYU_DEBUG__ = { ...(w.__VAYU_DEBUG__ ?? {}), ready: false, view: next };
+      if (next === 'map') {
+        setGlobeReady(false);
+        setMapReady(false);
+        setAnnouncement('Map view. The India atlas is open.');
+      } else {
+        setGlobeFailed(false);
+        setGlobeKey((key) => key + 1);
+        setAnnouncement('Globe view. Drag to turn the earth.');
+      }
+    },
+    [view, globeFailed],
+  );
+
+  useEffect(() => {
+    const w = window as unknown as { __VAYU_DEBUG__?: Record<string, unknown> };
+    w.__VAYU_DEBUG__ = {
+      ...(w.__VAYU_DEBUG__ ?? {}),
+      view: effectiveView,
+      globeReady: effectiveView === 'globe' && globeReady,
+    };
+  }, [effectiveView, globeReady]);
+
   const switchMode = useCallback(
     (next: Mode) => {
       if (next === mode) return;
@@ -415,24 +503,48 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
 
   return (
     <div className={`app ${sheetOpen ? 'app--sheet-open' : ''}`}>
-      <MapScene
-        ref={mapHandle}
-        data={data}
-        hourIdx={hourIdx}
-        nowIdx={nowIdx}
-        mode={mode}
-        displayValues={displayValues}
-        selectedId={selectedCity.id}
-        hoveredId={hoveredId}
-        layers={mapLayers}
-        trajectory={showTrajectory ? trajectory : null}
-        originLabel={originLabel}
-        view3d={view3d}
-        reduceMotion={reduceMotion}
-        onSelectCity={handleMapSelect}
-        onHoverCity={handleHoverCity}
-        onReady={handleMapReady}
-      />
+      {effectiveView === 'globe' && (
+        <GlobeBoundary key={globeKey} onError={handleGlobeError}>
+          <Suspense
+            fallback={
+              <div className="globe-scene is-loading" aria-hidden="true">
+                <div className="globe-scene__loading" role="status">
+                  Drawing the globe…
+                </div>
+              </div>
+            }
+          >
+            <GlobeScene
+              data={data}
+              hourIdx={hourIdx}
+              selectedId={selectedCity.id}
+              reduceMotion={reduceMotion}
+              onReady={handleGlobeReady}
+            />
+          </Suspense>
+        </GlobeBoundary>
+      )}
+
+      {effectiveView === 'map' && (
+        <MapScene
+          ref={mapHandle}
+          data={indiaData}
+          hourIdx={hourIdx}
+          nowIdx={nowIdx}
+          mode={mode}
+          displayValues={displayValues}
+          selectedId={selectedCity.id}
+          hoveredId={hoveredId}
+          layers={mapLayers}
+          trajectory={showTrajectory ? trajectory : null}
+          originLabel={originLabel}
+          view3d={view3d}
+          reduceMotion={reduceMotion}
+          onSelectCity={handleMapSelect}
+          onHoverCity={handleHoverCity}
+          onReady={handleMapReady}
+        />
+      )}
 
       <TopBar
         mode={mode}
@@ -454,7 +566,7 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
       )}
 
       <LeftPanel
-        data={data}
+        data={indiaData}
         hourIdx={hourIdx}
         mode={mode}
         live={live}
@@ -470,6 +582,8 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
       />
 
       <MapToolbar
+        view={effectiveView}
+        onView={switchView}
         view3d={view3d}
         onToggle3d={handleToggle3d}
         onReset={handleReset}
@@ -491,7 +605,7 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
       />
 
       <FieldCard
-        data={data}
+        data={indiaData}
         city={selectedCity}
         hourIdx={hourIdx}
         nowIdx={nowIdx}
@@ -511,7 +625,7 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
 
       <SearchPalette
         open={paletteOpen}
-        cities={cities}
+        cities={indiaCities}
         hourIdx={hourIdx}
         nowIdx={nowIdx}
         selectedId={selectedCity.id}
@@ -525,6 +639,7 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
         {announcement}
       </p>
       <span className="sr-only">Viewing mode: {MODE_NAMES[mode]}</span>
+      <span className="sr-only">View: {effectiveView === 'globe' ? 'Globe' : 'Map'}</span>
     </div>
   );
 }

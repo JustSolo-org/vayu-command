@@ -4,9 +4,11 @@ The interface is a **cartographic survey instrument**, not a dashboard. It borro
 India sheets, field gazetteers and data-journalism graphics: ink and paper, engraved lines, a
 vermilion alert colour, and typography that carries hierarchy without cards inside cards.
 
-> **Status.** The sections up to "Responsive behaviour" describe the shipped MapLibre atlas. The last
-> section, "Globe and lenses", specifies the accepted next phase (Three.js globe, pollutant selector,
-> carbon lens) and is **not built yet** ([ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
+> **Status.** The sections up to "Responsive behaviour" describe the shipped MapLibre atlas and
+> the Day 4 globe shell (Three.js globe is the default view; Map view keeps the full India
+> atlas). The last section, "Globe and lenses", specifies the accepted next phase: the shell
+> is built, while the pollutant selector, animated globe marks and carbon lens are **still
+> planned** ([ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
 > [ADR 0008](adr/0008-carbon-and-pollutant-lenses.md)).
 
 ## Principles
@@ -114,7 +116,7 @@ with headless Chromium at 1440×900 and 390×844 (DPR 2).
 
 ---
 
-## Globe and lenses (planned — accepted direction, not built yet)
+## Globe and lenses (globe shell built Day 4; lenses and marks still planned)
 
 The next phase makes the world the canvas and gives each phenomenon the mark it deserves. The rules
 below extend the principles above; they do not replace them.

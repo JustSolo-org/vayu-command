@@ -1,6 +1,6 @@
 # ADR 0007 — Three.js globe renderer and reuse of MIT-licensed code
 
-- **Status:** Accepted — implementation pending (Day 4–8 of the 15-day plan)
+- **Status:** Accepted — globe shell implemented on Day 4; pollutant selector, globe marks and carbon lens still pending (Days 5–8)
 - **Date:** 2026-12-27
 - **Deciders:** VAYU architecture
 

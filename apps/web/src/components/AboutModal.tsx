@@ -3,7 +3,7 @@ import type { AtlasData, DataOrigin } from '../data/types';
 import { AQI_BANDS } from '../data/aqi';
 import { formatValidTime } from '../lib/format';
 import { CloseIcon, ExternalLinkIcon } from './Icons';
-import { VayuMark } from './TopBar';
+import { CobeGlyph } from './CobeGlyph';
 
 interface AboutModalProps {
   open: boolean;
@@ -66,7 +66,7 @@ export function AboutModal({ open, data, origin, warning, onClose }: AboutModalP
       >
         <header className="modal__head">
           <div className="modal__brand">
-            <VayuMark size={34} />
+            <CobeGlyph size={42} />
             <div>
               <p className="modal__eyebrow">VAYU · वायु</p>
               <h2 id="about-title" className="modal__title">
@@ -208,6 +208,10 @@ export function AboutModal({ open, data, origin, warning, onClose }: AboutModalP
             <p className="modal__fine">
               Boundaries: Survey of India-aligned DataMeet GeoJSON (CC-BY-SA 4.0 / ODbL) and Natural Earth
               (public domain). State lines are simplified for web display and are not a legal reference.
+            </p>
+            <p className="modal__fine">
+              Third-party code: three-globe (MIT, © 2019 Vasco Asturiano) and a vendored cobe
+              (MIT, © 2021 Shu Ding). See <code>THIRD_PARTY_NOTICES.md</code> in the repository.
             </p>
           </section>
 

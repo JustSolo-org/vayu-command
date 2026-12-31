@@ -78,9 +78,8 @@ async function loadDemo(): Promise<AtlasData> {
   if (!payload || !Array.isArray(payload.cities) || !Array.isArray(payload.fires) || !payload.meta?.hours) {
     throw new Error('Demo snapshot is malformed.');
   }
-  // Snapshot v2 carries world cities for the globe; the India atlas, watchlist and search
-  // stay India-only until that view consumes them.
-  payload.cities = payload.cities.filter((city) => (city.scope ?? 'india') === 'india');
+  // Snapshot v2 carries Indian and world cities. The globe uses all of them; the India
+  // map, watchlist and search filter to scope 'india' inside App.
   // The engine writes the bands too; we keep the UI's palette authoritative.
   payload.meta.aqiBands = AQI_BANDS;
   return payload;

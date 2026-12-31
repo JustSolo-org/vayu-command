@@ -67,6 +67,13 @@ if (!only || only === 'desktop') {
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await waitReady(page);
   report.desktop = await dbg(page);
+  await shot(page, 'desktop-globe');
+
+  // Globe is the default view; switch to the MapLibre atlas for the India tools.
+  await page.getByRole('button', { name: 'Map', exact: true }).click();
+  await page.waitForFunction(() => window.__VAYU_DEBUG__?.ready === true && window.__VAYU_DEBUG__?.view === 'map', null, { timeout: 60000 });
+  await page.waitForTimeout(2600);
+  report.desktopMap = await dbg(page);
   await shot(page, 'desktop-atlas');
 
   // hover the map centre-ish to check tooltip/cursor? skip; hover a city label instead via column picking later.
@@ -127,6 +134,12 @@ if (!only || only === 'mobile') {
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await waitReady(page);
   report.mobile = await dbg(page);
+  await shot(page, 'mobile-globe');
+
+  await page.getByRole('button', { name: 'Map', exact: true }).click();
+  await page.waitForFunction(() => window.__VAYU_DEBUG__?.ready === true && window.__VAYU_DEBUG__?.view === 'map', null, { timeout: 60000 });
+  await page.waitForTimeout(2600);
+  report.mobileMap = await dbg(page);
   await shot(page, 'mobile-atlas');
 
   await page.locator('.field-card__handle').click();
@@ -139,6 +152,30 @@ if (!only || only === 'mobile') {
   await page.waitForTimeout(700);
   await shot(page, 'mobile-drawer');
 
+  await context.close();
+}
+
+// ---------------------------------------------------------------------------
+// Globe fallback (geo fetch blocked -> error boundary -> Map view)
+// ---------------------------------------------------------------------------
+if (!only || only === 'fallback') {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const expectedErrors = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') expectedErrors.push(msg.text());
+  });
+  await page.route('**/geo/world-countries.geojson', (route) => route.abort());
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(
+    () => window.__VAYU_DEBUG__?.view === 'map' && window.__VAYU_DEBUG__?.ready === true,
+    null,
+    { timeout: 60000 },
+  );
+  await page.waitForTimeout(2600);
+  report.fallback = await dbg(page);
+  await shot(page, 'desktop-globe-fallback');
+  console.log('fallback expected console errors (blocked geo fetch):', expectedErrors.length);
   await context.close();
 }
 
