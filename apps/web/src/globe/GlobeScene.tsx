@@ -1,18 +1,28 @@
 // VAYU globe shell. Uses three-globe (MIT) as an npm dependency; the night-side,
 // rim-glow and fire layers below are original shaders. No github-globe code is copied.
 // See THIRD_PARTY_NOTICES.md.
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import ThreeGlobe from 'three-globe';
 import * as THREE from 'three';
 import type { AtlasData, City, Fire } from '../data/types';
+import {
+  POLLUTANT_BY_KEY,
+  bandForPollutant,
+  formatPollutantValue,
+  plumeStrength,
+  type PollutantKey,
+} from '../data/pollutants';
 import { clamp } from '../lib/format';
 
 interface GlobeSceneProps {
   data: AtlasData;
   hourIdx: number;
   selectedId: string;
+  pollutant: PollutantKey;
+  background: number | null;
   reduceMotion: boolean;
+  onSelectCity(id: string): void;
   onReady?(): void;
 }
 
@@ -219,6 +229,385 @@ function surfacePoint(lat: number, lon: number, altitude: number): [number, numb
   ];
 }
 
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
+function seededRandom(state: { value: number }): number {
+  state.value = (state.value * 1664525 + 1013904223) >>> 0;
+  return state.value / 4294967296;
+}
+
+function rgbOf(hex: string): [number, number, number] {
+  const color = new THREE.Color(hex);
+  return [color.r, color.g, color.b];
+}
+
+function tangentBasis(lat: number, lon: number): [THREE.Vector3, THREE.Vector3] {
+  const radial = new THREE.Vector3(...surfacePoint(lat, lon, 0)).normalize();
+  const tangentA = new THREE.Vector3(0, 1, 0).cross(radial);
+  if (tangentA.lengthSq() < 1e-4) tangentA.set(1, 0, 0);
+  tangentA.normalize();
+  const tangentB = new THREE.Vector3().crossVectors(radial, tangentA).normalize();
+  return [tangentA, tangentB];
+}
+
+const PLUME_VERTEX = /* glsl */ `
+  uniform float uTime;
+  attribute vec3 aBase;
+  attribute vec3 aColor;
+  attribute vec3 aJitter;
+  attribute float aSeed;
+  attribute float aSpeed;
+  attribute float aHeight;
+  attribute float aSize;
+  attribute float aAlpha;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float t = fract(aSeed + uTime * aSpeed);
+    vec3 radial = normalize(aBase);
+    vec3 pos = aBase + radial * (t * aHeight) + aJitter * (0.2 + t * 1.15);
+    pos.x += sin(uTime * 0.7 + aSeed * 41.0) * 0.45 * t;
+    pos.z += cos(uTime * 0.6 + aSeed * 33.0) * 0.45 * t;
+    vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = aSize * (520.0 / max(1.0, -mv.z));
+    vColor = aColor;
+    vAlpha = smoothstep(0.0, 0.1, t) * (1.0 - smoothstep(0.55, 1.0, t)) * aAlpha;
+  }
+`;
+
+const PLUME_FRAGMENT = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec2 c = gl_PointCoord - vec2(0.5);
+    float d = length(c);
+    if (d > 0.5) discard;
+    float a = (1.0 - smoothstep(0.04, 0.5, d)) * vAlpha;
+    if (a < 0.01) discard;
+    gl_FragColor = vec4(vColor, a);
+  }
+`;
+
+interface PlumeLayerProps {
+  cities: City[];
+  pollutant: PollutantKey;
+  hourIdx: number;
+  background: number | null;
+  selectedId: string;
+  hoveredId: string | null;
+  reduceMotion: boolean;
+  mobile: boolean;
+}
+
+/**
+ * Rising motes for every city, one point cloud with a per-particle shader.
+ * Height, particle count and rise speed scale with the pollutant value; the
+ * colour is the active pollutant's band. Under reduced motion the cloud is
+ * static (the time uniform never advances).
+ */
+function PlumeLayer({
+  cities,
+  pollutant,
+  hourIdx,
+  background,
+  selectedId,
+  hoveredId,
+  reduceMotion,
+  mobile,
+}: PlumeLayerProps) {
+  const def = POLLUTANT_BY_KEY[pollutant];
+
+  const geometry = useMemo(() => {
+    const bases: number[] = [];
+    const colors: number[] = [];
+    const jitters: number[] = [];
+    const seeds: number[] = [];
+    const speeds: number[] = [];
+    const heights: number[] = [];
+    const sizes: number[] = [];
+    const alphas: number[] = [];
+    const rand = { value: 20270101 };
+
+    for (const city of cities) {
+      const value = city.series[def.series][hourIdx] ?? null;
+      if (value == null || !Number.isFinite(value)) continue;
+      const strength = plumeStrength(def, value, background);
+      const band = bandForPollutant(def, value, background);
+      const [r, g, b] = rgbOf(band?.color ?? '#8A8F86');
+      const base = surfacePoint(city.lat, city.lon, 0.014);
+      const [tangentA, tangentB] = tangentBasis(city.lat, city.lon);
+      const selected = city.id === selectedId;
+      const hovered = city.id === hoveredId;
+      const count =
+        Math.round((mobile ? 4 : 7) + (mobile ? 7 : 14) * strength) + (selected ? 4 : 0);
+
+      for (let i = 0; i < count; i += 1) {
+        const angle = seededRandom(rand) * Math.PI * 2;
+        const radius =
+          Math.pow(seededRandom(rand), 0.7) * (0.35 + 1.3 * strength) * (selected ? 1.15 : 1);
+        const jitterX =
+          tangentA.x * Math.cos(angle) * radius + tangentB.x * Math.sin(angle) * radius;
+        const jitterY =
+          tangentA.y * Math.cos(angle) * radius + tangentB.y * Math.sin(angle) * radius;
+        const jitterZ =
+          tangentA.z * Math.cos(angle) * radius + tangentB.z * Math.sin(angle) * radius;
+        bases.push(base[0], base[1], base[2]);
+        colors.push(r, g, b);
+        jitters.push(jitterX, jitterY, jitterZ);
+        seeds.push(seededRandom(rand));
+        speeds.push(0.12 + seededRandom(rand) * 0.08 + strength * 0.26);
+        heights.push(1.6 + 15 * strength + (selected ? 2.5 : 0));
+        sizes.push(
+          (mobile ? 3.2 : 3.8) +
+            strength * 1.8 +
+            seededRandom(rand) * 0.9 +
+            (selected ? 0.9 : 0),
+        );
+        alphas.push(
+          def.encoding === 'opacity'
+            ? clamp01(0.28 + value * 0.55)
+            : selected || hovered
+              ? 1
+              : 0.82,
+        );
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    const position = new THREE.Float32BufferAttribute(bases, 3);
+    geo.setAttribute('position', position);
+    geo.setAttribute('aBase', position);
+    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('aJitter', new THREE.Float32BufferAttribute(jitters, 3));
+    geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
+    geo.setAttribute('aSpeed', new THREE.Float32BufferAttribute(speeds, 1));
+    geo.setAttribute('aHeight', new THREE.Float32BufferAttribute(heights, 1));
+    geo.setAttribute('aSize', new THREE.Float32BufferAttribute(sizes, 1));
+    geo.setAttribute('aAlpha', new THREE.Float32BufferAttribute(alphas, 1));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 140);
+    return geo;
+  }, [cities, def, hourIdx, background, selectedId, hoveredId, mobile]);
+
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 } },
+        vertexShader: PLUME_VERTEX,
+        fragmentShader: PLUME_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+      }),
+    [],
+  );
+
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useEffect(() => () => material.dispose(), [material]);
+
+  useFrame((_state, delta) => {
+    if (reduceMotion) return;
+    material.uniforms.uTime.value += Math.min(delta, 0.05);
+  });
+
+  return <points geometry={geometry} material={material} frustumCulled={false} renderOrder={3} />;
+}
+
+const HALO_VERTEX = /* glsl */ `
+  attribute vec3 aBase;
+  attribute vec3 aColor;
+  attribute float aSize;
+  attribute float aAlpha;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(aBase, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = aSize * (520.0 / max(1.0, -mv.z));
+    vColor = aColor;
+    vAlpha = aAlpha;
+  }
+`;
+
+const HALO_FRAGMENT = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float d = length(gl_PointCoord - vec2(0.5)) * 2.0;
+    if (d > 1.0) discard;
+    float ring = smoothstep(0.5, 0.66, d) * (1.0 - smoothstep(0.8, 0.96, d));
+    float core = (1.0 - smoothstep(0.0, 0.32, d)) * 0.32;
+    float a = (ring + core) * vAlpha;
+    if (a < 0.01) discard;
+    gl_FragColor = vec4(vColor, a);
+  }
+`;
+
+interface HaloLayerProps {
+  cities: City[];
+  pollutant: PollutantKey;
+  hourIdx: number;
+  background: number | null;
+  selectedId: string;
+  hoveredId: string | null;
+  mobile: boolean;
+}
+
+/** Ground halos sized by value; the selected city gets the larger selection ring. */
+function HaloLayer({
+  cities,
+  pollutant,
+  hourIdx,
+  background,
+  selectedId,
+  hoveredId,
+  mobile,
+}: HaloLayerProps) {
+  const def = POLLUTANT_BY_KEY[pollutant];
+
+  const geometry = useMemo(() => {
+    const bases: number[] = [];
+    const colors: number[] = [];
+    const sizes: number[] = [];
+    const alphas: number[] = [];
+    for (const city of cities) {
+      const value = city.series[def.series][hourIdx] ?? null;
+      if (value == null || !Number.isFinite(value)) continue;
+      const strength = plumeStrength(def, value, background);
+      const band = bandForPollutant(def, value, background);
+      const [r, g, b] = rgbOf(band?.color ?? '#8A8F86');
+      const base = surfacePoint(city.lat, city.lon, 0.012);
+      const selected = city.id === selectedId;
+      const hovered = city.id === hoveredId;
+      bases.push(base[0], base[1], base[2]);
+      colors.push(r, g, b);
+      sizes.push(
+        (mobile ? 7 : 9) +
+          strength * (mobile ? 13 : 18) +
+          (selected ? 16 : 0) +
+          (hovered ? 6 : 0),
+      );
+      alphas.push(
+        selected
+          ? 1
+          : hovered
+            ? 0.95
+            : def.encoding === 'opacity'
+              ? clamp01(0.3 + value * 0.5)
+              : 0.6,
+      );
+    }
+    const geo = new THREE.BufferGeometry();
+    const position = new THREE.Float32BufferAttribute(bases, 3);
+    geo.setAttribute('position', position);
+    geo.setAttribute('aBase', position);
+    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('aSize', new THREE.Float32BufferAttribute(sizes, 1));
+    geo.setAttribute('aAlpha', new THREE.Float32BufferAttribute(alphas, 1));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 140);
+    return geo;
+  }, [cities, def, hourIdx, background, selectedId, hoveredId, mobile]);
+
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: HALO_VERTEX,
+        fragmentShader: HALO_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+      }),
+    [],
+  );
+
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useEffect(() => () => material.dispose(), [material]);
+
+  return <points geometry={geometry} material={material} frustumCulled={false} renderOrder={2} />;
+}
+
+interface GlobePickerProps {
+  cities: City[];
+  group: RefObject<THREE.Group | null>;
+  drag: RefObject<DragState>;
+  onHover(id: string | null, x: number, y: number): void;
+  onSelect(id: string): void;
+}
+
+/**
+ * Screen-space picking against the globe surface: the pointer ray is turned
+ * into a lat/lon, then matched to the nearest city within ~4° (about the
+ * halo's hit target). A pointer-up without dragging selects the city.
+ */
+function GlobePicker({ cities, group, drag, onHover, onSelect }: GlobePickerProps) {
+  const { gl, camera } = useThree();
+
+  useEffect(() => {
+    const element = gl.domElement;
+    const raycaster = new THREE.Raycaster();
+    const sphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), GLOBE_RADIUS * 1.02);
+    const inverse = new THREE.Matrix4();
+    const hit = new THREE.Vector3();
+    const pointer = new THREE.Vector2();
+
+    const pick = (event: PointerEvent): string | null => {
+      const current = group.current;
+      if (!current) return null;
+      const rect = element.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      pointer.set(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -((event.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      raycaster.setFromCamera(pointer, camera);
+      inverse.copy(current.matrixWorld).invert();
+      const ray = raycaster.ray.clone().applyMatrix4(inverse);
+      if (!ray.intersectSphere(sphere, hit)) return null;
+      const radius = Math.hypot(hit.x, hit.y, hit.z) || 1;
+      const lat = 90 - (Math.acos(clamp(hit.y / radius, -1, 1)) * 180) / Math.PI;
+      const lon = 90 - (Math.atan2(hit.z, hit.x) * 180) / Math.PI;
+      const delta = surfacePoint(lat, lon, 0);
+      const deltaRadius = Math.hypot(delta[0], delta[1], delta[2]) || 1;
+      let best: string | null = null;
+      let bestDot = Math.cos((4.2 * Math.PI) / 180);
+      for (const city of cities) {
+        const point = surfacePoint(city.lat, city.lon, 0);
+        const pointRadius = Math.hypot(point[0], point[1], point[2]) || 1;
+        const dot =
+          (delta[0] * point[0] + delta[1] * point[1] + delta[2] * point[2]) /
+          (deltaRadius * pointRadius);
+        if (dot > bestDot) {
+          bestDot = dot;
+          best = city.id;
+        }
+      }
+      return best;
+    };
+
+    const onMove = (event: PointerEvent) => {
+      if (drag.current?.dragging) return;
+      onHover(pick(event), event.clientX, event.clientY);
+    };
+    const onLeave = () => onHover(null, 0, 0);
+    const onUp = (event: PointerEvent) => {
+      if (event.button !== 0 || drag.current?.moved) return;
+      const id = pick(event);
+      if (id) onSelect(id);
+    };
+
+    element.addEventListener('pointermove', onMove);
+    element.addEventListener('pointerleave', onLeave);
+    element.addEventListener('pointerup', onUp);
+    return () => {
+      element.removeEventListener('pointermove', onMove);
+      element.removeEventListener('pointerleave', onLeave);
+      element.removeEventListener('pointerup', onUp);
+    };
+  }, [gl, camera, cities, group, drag, onHover, onSelect]);
+
+  return null;
+}
+
 function FireLayer({ fires }: { fires: Fire[] }) {
   const high = useMemo(() => {
     const rows = fires.filter((fire) => fire.confidence === 'high');
@@ -285,11 +674,46 @@ interface GlobeRigProps {
   sun: THREE.Vector3;
   drag: RefObject<DragState>;
   reduceMotion: boolean;
+  pollutant: PollutantKey;
+  hourIdx: number;
+  background: number | null;
+  hoveredId: string | null;
+  labelCities: City[];
+  labelEls: RefObject<Map<string, HTMLDivElement | null>>;
+  onHover(id: string | null, x: number, y: number): void;
+  onSelect(id: string): void;
 }
 
-function GlobeRig({ world, india, cities, fires, selectedId, sun, drag, reduceMotion }: GlobeRigProps) {
+function GlobeRig({
+  world,
+  india,
+  cities,
+  fires,
+  selectedId,
+  sun,
+  drag,
+  reduceMotion,
+  pollutant,
+  hourIdx,
+  background,
+  hoveredId,
+  labelCities,
+  labelEls,
+  onHover,
+  onSelect,
+}: GlobeRigProps) {
   const group = useRef<THREE.Group | null>(null);
   const { camera, size } = useThree();
+  const scratch = useMemo(
+    () => ({
+      point: new THREE.Vector3(),
+      normal: new THREE.Vector3(),
+      view: new THREE.Vector3(),
+      screen: new THREE.Vector3(),
+    }),
+    [],
+  );
+  const mobile = size.width <= 1100;
 
   const globe = useMemo(() => {
     const instance = new ThreeGlobe({ waitForGlobeReady: true, animateIn: false });
@@ -397,14 +821,61 @@ function GlobeRig({ world, india, cities, fires, selectedId, sun, drag, reduceMo
     const ease = 1 - Math.pow(1 - settle, 3);
     group.current.rotation.set(current.pitch * ease, current.yaw - (1 - ease) * 0.35, 0);
     group.current.position.set(wide ? 14 : 0, wide ? -4 : -6, 0);
+
+    // Project the few visible labels (selected, hovered, top values) into
+    // screen space and hide the ones on the far side of the sphere.
+    const labels = labelEls.current;
+    if (labels && labelCities.length) {
+      group.current.updateMatrixWorld();
+      for (const city of labelCities) {
+        const el = labels.get(city.id);
+        if (!el) continue;
+        const base = surfacePoint(city.lat, city.lon, 0.026);
+        scratch.point.set(base[0], base[1], base[2]).applyMatrix4(group.current.matrixWorld);
+        scratch.normal.copy(scratch.point).sub(group.current.position);
+        scratch.view.copy(camera.position).sub(scratch.point);
+        const facing = scratch.normal.dot(scratch.view) > 0;
+        scratch.screen.copy(scratch.point).project(camera);
+        const x = (scratch.screen.x * 0.5 + 0.5) * size.width;
+        const y = (-scratch.screen.y * 0.5 + 0.5) * size.height;
+        el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        el.style.opacity = facing ? '1' : '0';
+      }
+    }
   });
 
   return (
     <group ref={group}>
       <primitive object={globe} />
       <FireLayer fires={fires} />
+      <HaloLayer
+        cities={cities}
+        pollutant={pollutant}
+        hourIdx={hourIdx}
+        background={background}
+        selectedId={selectedId}
+        hoveredId={hoveredId}
+        mobile={mobile}
+      />
+      <PlumeLayer
+        cities={cities}
+        pollutant={pollutant}
+        hourIdx={hourIdx}
+        background={background}
+        selectedId={selectedId}
+        hoveredId={hoveredId}
+        reduceMotion={reduceMotion}
+        mobile={mobile}
+      />
       <NightOverlay direction={sun} />
       <RimGlow />
+      <GlobePicker
+        cities={cities}
+        group={group}
+        drag={drag}
+        onHover={onHover}
+        onSelect={onSelect}
+      />
     </group>
   );
 }
@@ -413,15 +884,58 @@ export default function GlobeScene({
   data,
   hourIdx,
   selectedId,
+  pollutant,
+  background,
   reduceMotion,
+  onSelectCity,
   onReady,
 }: GlobeSceneProps) {
   const { meta, cities, fires } = data;
   const { hours } = meta;
+  const def = POLLUTANT_BY_KEY[pollutant];
   const [world, setWorld] = useState<GeoFeature[] | null>(null);
   const [india, setIndia] = useState<GeoFeature[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
+  const hoverIdRef = useRef<string | null>(null);
+  const labelEls = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  const handleHover = useCallback((id: string | null, x: number, y: number) => {
+    if (id === hoverIdRef.current) return;
+    hoverIdRef.current = id;
+    setHover(id ? { id, x, y } : null);
+    rootRef.current?.classList.toggle('is-hovering-city', id != null);
+  }, []);
+
+  const handleSelect = useCallback(
+    (id: string) => {
+      onSelectCity(id);
+    },
+    [onSelectCity],
+  );
+
+  const labelCities = useMemo(() => {
+    // Labels follow the Air lens (the Indian cities the rail and card describe);
+    // world cities are hover-only until the world card arrives.
+    const scored = cities
+      .filter((city) => (city.scope ?? 'india') === 'india')
+      .map((city) => ({ city, value: city.series[def.series][hourIdx] ?? null }))
+      .filter(
+        (item): item is { city: City; value: number } =>
+          item.value != null && Number.isFinite(item.value),
+      );
+    scored.sort((a, b) => b.value - a.value);
+    const picked = new Map<string, City>();
+    for (const item of scored.slice(0, 3)) picked.set(item.city.id, item.city);
+    const selected = cities.find((city) => city.id === selectedId);
+    if (selected) picked.set(selected.id, selected);
+    if (hover) {
+      const hovered = cities.find((city) => city.id === hover.id);
+      if (hovered) picked.set(hovered.id, hovered);
+    }
+    return [...picked.values()];
+  }, [cities, def.series, hourIdx, selectedId, hover]);
   const drag = useRef<DragState>({
     yaw: INITIAL_YAW,
     pitch: INITIAL_PITCH,
@@ -482,6 +996,8 @@ export default function GlobeScene({
         hourIdx,
         nowIdx: meta.nowIndex,
         selectedId,
+        pollutant,
+        globePollutant: def.label,
         globeCities: cities.length,
         globeFires: fires.length,
         globeWorldFeatures: world.length,
@@ -502,9 +1018,12 @@ export default function GlobeScene({
       view: 'globe',
       hourIdx,
       selectedId,
+      pollutant,
+      globePollutant: def.label,
+      globeHovered: hover?.id ?? null,
       globeReady: readySent.current,
     };
-  }, [world, india, hourIdx, selectedId]);
+  }, [world, india, hourIdx, selectedId, pollutant, def.label, hover]);
 
   useEffect(() => {
     if (selectedId) drag.current.interacted = true;
@@ -606,6 +1125,14 @@ export default function GlobeScene({
             sun={sun}
             drag={drag}
             reduceMotion={reduceMotion}
+            pollutant={pollutant}
+            hourIdx={hourIdx}
+            background={background}
+            hoveredId={hover?.id ?? null}
+            labelCities={labelCities}
+            labelEls={labelEls}
+            onHover={handleHover}
+            onSelect={handleSelect}
           />
         </Canvas>
       ) : (
@@ -613,10 +1140,53 @@ export default function GlobeScene({
           Drawing the globe…
         </div>
       )}
+      {ready && (
+        <div className="globe-labels" aria-hidden="true">
+          {labelCities.map((city) => {
+            const value = city.series[def.series][hourIdx] ?? null;
+            return (
+              <div
+                key={city.id}
+                ref={(el) => {
+                  if (el) labelEls.current.set(city.id, el);
+                  else labelEls.current.delete(city.id);
+                }}
+                className={`globe-label ${city.id === selectedId ? 'is-selected' : ''} ${city.id === hover?.id ? 'is-hovered' : ''}`}
+              >
+                <span className="globe-label__name">{city.name}</span>
+                <span className="globe-label__value">
+                  {formatPollutantValue(def, value)} <small>{def.unit}</small>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {hover &&
+        (() => {
+          const city = cities.find((item) => item.id === hover.id);
+          if (!city) return null;
+          const value = city.series[def.series][hourIdx] ?? null;
+          const band = bandForPollutant(def, value, background);
+          const iso = hours[hourIdx] ?? '';
+          const hourLabel = iso ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` : '';
+          return (
+            <div className="globe-tip" role="status" style={{ left: hover.x + 16, top: hover.y + 16 }}>
+              <strong>{city.name}</strong>
+              <span>
+                {def.label} {formatPollutantValue(def, value)} {def.unit}
+              </span>
+              <small>
+                {band ? `${band.label} · ` : ''}
+                {hourLabel} · modelled, CAMS
+              </small>
+            </div>
+          );
+        })()}
       <div className="globe-scene__vignette" aria-hidden="true" />
       <p className="globe-scene__credit">
         Boundaries: Survey of India via DataMeet · World: Natural Earth 110m · Air &amp; weather:
-        Open-Meteo / CAMS · Fires: NASA FIRMS · Drag to turn
+        Open-Meteo / CAMS · Fires: NASA FIRMS · Drag to turn · Click a city to select
       </p>
     </div>
   );

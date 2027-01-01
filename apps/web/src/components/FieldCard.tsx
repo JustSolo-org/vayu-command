@@ -1,6 +1,14 @@
 import type { CSSProperties } from 'react';
 import type { AtlasData, City, DataOrigin, Mode } from '../data/types';
-import { bandForPm25, pm25SubIndex } from '../data/aqi';
+import { pm25SubIndex } from '../data/aqi';
+import {
+  POLLUTANT_BY_KEY,
+  bandForPollutant,
+  formatPollutantValue,
+  ratioFor,
+  type PollutantKey,
+} from '../data/pollutants';
+import { PollutantFingerprint } from './PollutantFingerprint';
 import {
   compass16,
   compassName,
@@ -25,10 +33,13 @@ interface FieldCardProps {
   upwind: UpwindFire[];
   windCalm: boolean;
   upwindAvailable: boolean;
+  pollutant: PollutantKey;
+  background: number | null;
   sheetOpen: boolean;
   onToggleSheet(): void;
   onToggleTrajectory(): void;
   onFitTrajectory(): void;
+  onPollutant(key: PollutantKey): void;
 }
 
 function satelliteName(satellite: string): string {
@@ -57,21 +68,26 @@ export function FieldCard({
   upwind,
   windCalm,
   upwindAvailable,
+  pollutant,
+  background,
   sheetOpen,
   onToggleSheet,
   onToggleTrajectory,
   onFitTrajectory,
+  onPollutant,
 }: FieldCardProps) {
   const { meta } = data;
   const { hours } = meta;
   const s = city.series;
   const validIso = hours[hourIdx];
   const offset = hourIdx - nowIdx;
-  const value = s.pm25[hourIdx] ?? null;
-  const prev = hourIdx >= 24 ? (s.pm25[hourIdx - 24] ?? null) : null;
+  const def = POLLUTANT_BY_KEY[pollutant];
+  const value = s[def.series][hourIdx] ?? null;
+  const prev = hourIdx >= 24 ? (s[def.series][hourIdx - 24] ?? null) : null;
   const delta = value != null && prev != null ? value - prev : null;
-  const band = bandForPm25(value);
+  const band = bandForPollutant(def, value, background);
   const subIndex = value != null ? pm25SubIndex(value) : null;
+  const ratio = ratioFor(def, value, background);
   const temp = s.temp[hourIdx] ?? null;
   const humidity = s.humidity[hourIdx] ?? null;
   const windSpeed = s.windSpeed[hourIdx] ?? null;
@@ -126,31 +142,64 @@ export function FieldCard({
 
         <div className="metric">
           <div className="metric__main">
-            <span className="metric__value">{value == null ? '—' : Math.round(value)}</span>
+            <span className="metric__value">{formatPollutantValue(def, value)}</span>
             <span className="metric__unit">
-              {pmUnit} PM2.5
-              {value != null && value < 100 && <small>{value.toFixed(1)} measured</small>}
+              {def.unit} {def.label}
+              {value != null && def.digits === 0 && value < 100 && (
+                <small>{value.toFixed(1)} measured</small>
+              )}
             </span>
           </div>
           <div className="metric__side">
             <div className="metric__sub">
-              <span className="metric__sub-label">CPCB sub-index</span>
-              <span className="metric__sub-value">{subIndex == null ? '—' : Math.round(subIndex)}</span>
+              {def.encoding === 'cpcb' ? (
+                <>
+                  <span className="metric__sub-label">CPCB sub-index</span>
+                  <span className="metric__sub-value">{subIndex == null ? '—' : Math.round(subIndex)}</span>
+                </>
+              ) : def.encoding === 'guideline' ? (
+                <>
+                  <span className="metric__sub-label">vs health reference</span>
+                  <span className="metric__sub-value">{ratio == null ? '—' : `${ratio.toFixed(1)}×`}</span>
+                </>
+              ) : def.encoding === 'background' ? (
+                <>
+                  <span className="metric__sub-label">vs world-city background</span>
+                  <span className="metric__sub-value">{ratio == null ? '—' : `${ratio.toFixed(2)}×`}</span>
+                </>
+              ) : (
+                <>
+                  <span className="metric__sub-label">encoding</span>
+                  <span className="metric__sub-value">opacity only</span>
+                </>
+              )}
             </div>
             <div className="metric__sub">
               <span className="metric__sub-label">vs 24 h earlier</span>
               <span
                 className={`metric__sub-value ${delta == null ? '' : delta > 0 ? 'is-up' : delta < 0 ? 'is-down' : ''}`}
               >
-                {delta == null ? '—' : `${formatDelta(delta, delta > -10 && delta < 10 ? 1 : 0)} ${pmUnit}`}
+                {delta == null
+                  ? '—'
+                  : `${formatDelta(delta, def.digits > 0 ? def.digits : delta > -10 && delta < 10 ? 1 : 0)} ${def.unit}`}
               </span>
             </div>
           </div>
         </div>
 
+        <PollutantFingerprint
+          city={city}
+          hourIdx={hourIdx}
+          background={background}
+          pollutant={pollutant}
+          onSelect={onPollutant}
+        />
+
+        <p className="block-note block-note--tight">{def.referenceLabel}</p>
+
         <section className="field-block" aria-label="PM2.5 history and forecast">
           <div className="block-head">
-            <h3 className="block-title">48 hours back, 72 hours forward</h3>
+            <h3 className="block-title">PM2.5 · 48 hours back, 72 hours forward</h3>
             <ul className="chart-legend" aria-label="Chart legend">
               <li><span className="legend-swatch legend-swatch--obs" /> Observed</li>
               <li><span className="legend-swatch legend-swatch--fc" /> Forecast</li>

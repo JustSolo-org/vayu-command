@@ -5,10 +5,11 @@ An interactive 3D atlas of hourly PM2.5 across 40 Indian cities, satellite fire 
 serverless data plane, and a cartographic interface rather than a dashboard template.
 
 **Next phase (in progress):** the Three.js globe shell shipped on Day 4 (default view, with a
-Globe / Map switch); the pollutant lens (PM10, NO₂, SO₂, O₃, CO, CO₂, CH₄, AOD alongside PM2.5),
-the national carbon lens from Our World in Data and the animated globe marks are still planned.
-[`docs/PROJECT.md`](docs/PROJECT.md) tells the whole project in one place;
-[`docs/internship/15-DAY-PLAN.md`](docs/internship/15-DAY-PLAN.md) is the 15-day delivery plan.
+Globe / Map switch) and the **Air lens** shipped on Day 5: a nine-pollutant selector, rising
+particle plumes with ground halos and labels, hover/click picking, a pollutant-aware rail,
+watchlist and field card with a pollutant fingerprint strip. Wind, trajectory, fire-ember
+marks, the national carbon lens from Our World in Data and the carbon CountryCard are still
+planned.
 
 - **Project document:** [`docs/PROJECT.md`](docs/PROJECT.md) — scope, data, architecture, honesty rules, status
 - **Design + architecture:** [`ARCHITECTURE.md`](ARCHITECTURE.md) (engineering blueprint; §9.9 = planned globe and lenses)
@@ -105,13 +106,19 @@ slow idle spin; Globe / Map switch in the map toolbar; error boundary falls back
 cobe vendored for the boot glyph and About emblem. Map view keeps the complete India atlas.
 See `ARCHITECTURE.md` §9.9 and [ADR 0007](docs/adr/0007-globe-renderer-and-mit-reuse.md).
 
+**Built on Day 5 — Air lens:** a nine-pollutant selector (PM2.5, PM10, NO₂, SO₂, O₃, CO, CO₂,
+CH₄, AOD) in the left rail, rising particle plumes and ground halos on the globe (height, count and
+speed follow the value; colour follows the CPCB band, the × health-reference band or the
+background ramp), ink labels on the top cities, hover tooltip and click picking, a pollutant-aware
+national pulse / legend / watchlist, and the field-card pollutant fingerprint strip. The fallback
+decision at the end of Day 5 was **globe continues** — plumes, picking and drag all render cleanly.
+
 **Still planned (not built yet):**
 
 | Planned | What it will add | Where it is specified |
 | --- | --- | --- |
-| Animated marks | Rising particle plumes for city pollution, wind flow threads, trajectory smoke thread, emission fountains, sector fan | `ARCHITECTURE.md` §9.9, [`docs/DESIGN.md`](docs/DESIGN.md) |
-| Pollutant lens | Selector for PM2.5, PM10, NO₂, SO₂, O₃, CO, CO₂, CH₄, AOD; pollutant fingerprint on the field card; globe picking | [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md), `docs/DATA_CONTRACTS.md` §9.4 |
-| Carbon lens | Country fills (total CO₂ ↔ per capita), fuel mix, sector split, CountryCard with year and source; static `carbon.json` from OWID | ADR 0008, `docs/DATA_CONTRACTS.md` §9.3 |
+| Remaining globe marks | Wind flow threads, trajectory smoke thread, fire embers drifting on the wind, emission fountains and sector fan | `ARCHITECTURE.md` §9.9, [`docs/DESIGN.md`](docs/DESIGN.md) |
+| Carbon lens | Country fills (total CO₂ ↔ per capita), fuel mix, sector split, CountryCard with year and source; static `carbon.json` from OWID | [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md), `docs/DATA_CONTRACTS.md` §9.3 |
 
 The data side (world cities, extended CAMS gases, global FIRMS, OWID `carbon.json`, snapshot v2) is
 built; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the reused code.
@@ -122,7 +129,8 @@ built; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the reused cod
   quality incl. CO₂/CH₄/AOD/dust + weather) for 96 cities, global NASA FIRMS VIIRS feeds (NOAA-20 /
   NOAA-21, downsampled) and Our World in Data CO₂/sector CSVs (`carbon.json`, CC BY 4.0). Nothing
   in `demo.json` or `carbon.json` is hand-written mock data. The globe shows the 96 cities and
-  global fires; the Map view, watchlist and search stay India-only (40 cities).
+  global fires; its plumes, selector and watchlist read the same series; the Map view and search
+  stay India-only (40 cities).
 - **Air and weather values are modelled fields**, not CPCB monitor readings. Ground stations live in
   a separate table (`station_readings`).
 - **The demo forecast band is illustrative:** an envelope around the CAMS forecast that widens with

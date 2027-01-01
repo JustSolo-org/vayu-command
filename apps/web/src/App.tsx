@@ -11,10 +11,16 @@ import {
 } from 'react';
 import { loadAtlasData, type LoadedData } from './data/loadData';
 import type { AtlasData, LayerState, Mode } from './data/types';
-import { bandForPm25 } from './data/aqi';
+import {
+  POLLUTANT_BY_KEY,
+  backgroundAtHour,
+  bandForPollutant,
+  formatPollutantValue,
+  medianOf,
+  type PollutantKey,
+} from './data/pollutants';
 import { clamp, compass16, compassName, isEditableTarget } from './lib/format';
 import { useInterpolatedValues, useMediaQuery, usePrefersReducedMotion } from './lib/hooks';
-import { nationalAtHour } from './lib/national';
 import {
   backTrajectory,
   firesUpToHour,
@@ -172,6 +178,7 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
   const effectiveView: AtlasView = globeFailed ? 'map' : view;
 
   const [mode, setMode] = useState<Mode>('atlas');
+  const [pollutant, setPollutant] = useState<PollutantKey>('pm25');
   const [hourIdx, setHourIdx] = useState(nowIdx);
   const [selectedId, setSelectedId] = useState<string>(() => {
     const worst = data.national.worstCityId;
@@ -207,12 +214,19 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
 
   const fields = useMemo(() => new WindFieldSet(cities), [cities]);
 
+  const pollutantDef = POLLUTANT_BY_KEY[pollutant];
+  const background = useMemo(
+    () =>
+      pollutantDef.encoding === 'background'
+        ? backgroundAtHour(data.cities, pollutant, hourIdx)
+        : null,
+    [data.cities, pollutantDef.encoding, pollutant, hourIdx],
+  );
   const pm25AtHour = useMemo(
     () => cities.map((city) => city.series.pm25[hourIdx] ?? null),
     [cities, hourIdx],
   );
   const displayValues = useInterpolatedValues(pm25AtHour, 420, !reduceMotion);
-  const live = useMemo(() => nationalAtHour(cities, hourIdx), [cities, hourIdx]);
 
   const showTrajectory = layers.trajectory && mode !== 'forecast';
   const trajectory = useMemo(() => {
@@ -301,13 +315,25 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
       setSelectedId(id);
       setCitiesOpen(false);
       if (fly) requestCamera('city', id);
-      const value = city.series.pm25[hourIdx] ?? null;
-      const band = bandForPm25(value);
+      const value = city.series[pollutantDef.series][hourIdx] ?? null;
+      const band = bandForPollutant(pollutantDef, value, background);
       setAnnouncement(
-        `${city.name}, ${city.state} selected. ${value == null ? 'No reading' : `${Math.round(value)} micrograms per cubic metre`}, ${band?.label ?? 'no band'}.`,
+        `${city.name}, ${city.state} selected. ${pollutantDef.label} ${value == null ? 'no reading' : `${formatPollutantValue(pollutantDef, value)} ${pollutantDef.unit}`}, ${band?.label ?? 'no band'}.`,
       );
     },
-    [cities, hourIdx, requestCamera],
+    [cities, hourIdx, requestCamera, pollutantDef, background],
+  );
+
+  const selectPollutant = useCallback(
+    (key: PollutantKey) => {
+      const def = POLLUTANT_BY_KEY[key];
+      setPollutant(key);
+      const median = medianOf(data.cities.map((city) => city.series[def.series][hourIdx] ?? null));
+      setAnnouncement(
+        `Air lens: ${def.label}. National median ${median == null ? 'unavailable' : `${formatPollutantValue(def, median)} ${def.unit}`}.`,
+      );
+    },
+    [data.cities, hourIdx],
   );
 
   const handleMapSelect = useCallback(
@@ -365,8 +391,25 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
       ...(w.__VAYU_DEBUG__ ?? {}),
       view: effectiveView,
       globeReady: effectiveView === 'globe' && globeReady,
+      lens: 'air',
+      pollutant,
+      worldCities: data.cities.length - indiaCities.length,
+      globeFallback: globeFailed,
+      carbonLoaded: false,
+      selectedId: selectedCity.id,
+      pollutantValue: selectedCity.series[pollutantDef.series][hourIdx] ?? null,
     };
-  }, [effectiveView, globeReady]);
+  }, [
+    effectiveView,
+    globeReady,
+    pollutant,
+    data.cities.length,
+    indiaCities.length,
+    globeFailed,
+    selectedCity,
+    pollutantDef.series,
+    hourIdx,
+  ]);
 
   const switchMode = useCallback(
     (next: Mode) => {
@@ -518,7 +561,10 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
               data={data}
               hourIdx={hourIdx}
               selectedId={selectedCity.id}
+              pollutant={pollutant}
+              background={background}
               reduceMotion={reduceMotion}
+              onSelectCity={handleMapSelect}
               onReady={handleGlobeReady}
             />
           </Suspense>
@@ -569,16 +615,18 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
         data={indiaData}
         hourIdx={hourIdx}
         mode={mode}
-        live={live}
         selectedId={selectedCity.id}
         hoveredId={hoveredId}
         layers={layers}
         trajectoryOn={showTrajectory}
+        pollutant={pollutant}
+        background={background}
         mobileOpen={citiesOpen}
         onCloseMobile={() => setCitiesOpen(false)}
         onSelectCity={(id) => selectCity(id, true)}
         onHoverCity={handleHoverCity}
         onToggleLayer={toggleLayer}
+        onPollutant={selectPollutant}
       />
 
       <MapToolbar
@@ -617,10 +665,13 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
         upwind={upwind}
         windCalm={windCalm}
         upwindAvailable={mode !== 'forecast'}
+        pollutant={pollutant}
+        background={background}
         sheetOpen={sheetOpen}
         onToggleSheet={() => setSheetOpen((open) => !open)}
         onToggleTrajectory={toggleTrajectory}
         onFitTrajectory={fitTrajectory}
+        onPollutant={selectPollutant}
       />
 
       <SearchPalette

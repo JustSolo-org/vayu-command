@@ -1,8 +1,17 @@
 import { useMemo } from 'react';
 import type { AtlasData, LayerState, Mode } from '../data/types';
-import { AQI_BANDS, bandForPm25 } from '../data/aqi';
-import type { LiveNational } from '../lib/national';
-import { formatDelta, formatPm25 } from '../lib/format';
+import {
+  POLLUTANTS,
+  POLLUTANT_BY_KEY,
+  bandForPollutant,
+  formatPollutantValue,
+  medianOf,
+  pollutantLegend,
+  pollutantNationalSeries,
+  ratioFor,
+  type PollutantKey,
+} from '../data/pollutants';
+import { formatDelta } from '../lib/format';
 import { ArrowDownIcon, ArrowUpIcon, CloseIcon } from './Icons';
 import { Sparkline } from './Sparkline';
 
@@ -10,26 +19,19 @@ interface LeftPanelProps {
   data: AtlasData;
   hourIdx: number;
   mode: Mode;
-  live: LiveNational;
   selectedId: string;
   hoveredId: string | null;
   layers: LayerState;
   trajectoryOn: boolean;
+  pollutant: PollutantKey;
+  background: number | null;
   mobileOpen: boolean;
   onCloseMobile(): void;
   onSelectCity(id: string): void;
   onHoverCity(id: string | null): void;
   onToggleLayer(key: keyof LayerState): void;
+  onPollutant(key: PollutantKey): void;
 }
-
-const BAND_RANGES: Record<string, string> = {
-  good: '≤ 30',
-  satisfactory: '31–60',
-  moderate: '61–90',
-  poor: '91–120',
-  'very-poor': '121–250',
-  severe: '> 250',
-};
 
 const LAYER_META: Array<{ key: keyof LayerState; label: string; disabledInForecast?: boolean }> = [
   { key: 'columns', label: 'PM2.5 columns' },
@@ -38,35 +40,68 @@ const LAYER_META: Array<{ key: keyof LayerState; label: string; disabledInForeca
   { key: 'trajectory', label: '48 h plume', disabledInForecast: true },
 ];
 
+function ratioLabel(key: PollutantKey, value: number | null, background: number | null): string {
+  const def = POLLUTANT_BY_KEY[key];
+  if (value == null) return 'no reading';
+  if (def.encoding === 'guideline') {
+    const ratio = ratioFor(def, value);
+    return ratio == null ? '' : `${ratio.toFixed(1)}× guideline`;
+  }
+  if (def.encoding === 'background') {
+    const ratio = ratioFor(def, value, background);
+    return ratio == null ? 'vs bg' : `${ratio.toFixed(2)}× vs bg`;
+  }
+  return def.encoding === 'opacity' ? 'optical depth' : '';
+}
+
 export function LeftPanel({
   data,
   hourIdx,
   mode,
-  live,
   selectedId,
   hoveredId,
   layers,
   trajectoryOn,
+  pollutant,
+  background,
   mobileOpen,
   onCloseMobile,
   onSelectCity,
   onHoverCity,
   onToggleLayer,
+  onPollutant,
 }: LeftPanelProps) {
-  const { cities, national, meta } = data;
-  const band = bandForPm25(live.median);
+  const { cities, meta } = data;
+  const def = POLLUTANT_BY_KEY[pollutant];
+
+  const series = useMemo(
+    () => pollutantNationalSeries(cities, pollutant, meta.hours.length),
+    [cities, pollutant, meta.hours.length],
+  );
+
+  const liveMedian = series[hourIdx] ?? null;
+  const reporting = cities.filter((city) => city.series[def.series][hourIdx] != null).length;
+  const band = bandForPollutant(def, liveMedian, background);
 
   const medianDelta = useMemo(() => {
     if (hourIdx < 24) return null;
-    const prev = national.medianSeries[hourIdx - 24];
-    if (prev == null || live.median == null) return null;
-    return live.median - prev;
-  }, [hourIdx, national.medianSeries, live.median]);
+    const prev = series[hourIdx - 24];
+    if (prev == null || liveMedian == null) return null;
+    return liveMedian - prev;
+  }, [hourIdx, series, liveMedian]);
+
+  const pollutantMedians = useMemo(() => {
+    const out = {} as Record<PollutantKey, number | null>;
+    for (const item of POLLUTANTS) {
+      out[item.key] = medianOf(cities.map((city) => city.series[item.series][hourIdx] ?? null));
+    }
+    return out;
+  }, [cities, hourIdx]);
 
   const rows = useMemo(() => {
     const list = cities.map((city) => {
-      const value = city.series.pm25[hourIdx] ?? null;
-      const prev = hourIdx >= 24 ? (city.series.pm25[hourIdx - 24] ?? null) : null;
+      const value = city.series[def.series][hourIdx] ?? null;
+      const prev = hourIdx >= 24 ? (city.series[def.series][hourIdx - 24] ?? null) : null;
       return {
         city,
         value,
@@ -80,10 +115,14 @@ export function LeftPanel({
       return b.value - a.value || a.city.name.localeCompare(b.city.name);
     });
     return list;
-  }, [cities, hourIdx]);
+  }, [cities, def.series, hourIdx]);
 
-  const worst = live.worstCityId ? cities.find((c) => c.id === live.worstCityId) : null;
-  const sortedBands = AQI_BANDS;
+  const worst = rows[0] ?? null;
+  const legend = useMemo(
+    () => pollutantLegend(def, cities, hourIdx, background),
+    [def, cities, hourIdx, background],
+  );
+  const deltaDigits = def.digits > 0 ? def.digits : 1;
 
   return (
     <aside
@@ -97,7 +136,7 @@ export function LeftPanel({
         </button>
       </div>
 
-      <section className="national" aria-label="National air quality now">
+      <section className="national" aria-label={`National ${def.label} now`}>
         <div className="national__head">
           <h2 className="section-title section-title--dark">National pulse</h2>
           <span className="national__stamp">{meta.timezone === 'Asia/Kolkata' ? 'IST' : meta.timezone}</span>
@@ -105,14 +144,19 @@ export function LeftPanel({
 
         <div className="national__metric">
           <div className="national__figure">
-            <span className="national__value">{formatPm25(live.median)}</span>
+            <span className="national__value">{formatPollutantValue(def, liveMedian)}</span>
             <span className="national__unit">
-              µg/m³
-              <small>median PM2.5 · {live.reporting} of {live.total} cities</small>
+              {def.unit}
+              <small>
+                median {def.label} · {reporting} of {cities.length} cities
+              </small>
             </span>
           </div>
           {band && (
-            <span className="national__band" style={{ color: band.color === '#2F7D5B' ? '#6CC79A' : band.color }}>
+            <span
+              className="national__band"
+              style={{ color: band.color === '#2F7D5B' ? '#6CC79A' : band.color }}
+            >
               <span className="dot" style={{ background: band.color }} />
               {band.label}
             </span>
@@ -127,28 +171,31 @@ export function LeftPanel({
               ) : medianDelta < -0.5 ? (
                 <ArrowDownIcon size={13} />
               ) : null}
-              <span>{formatDelta(medianDelta, 1)} µg/m³</span>
+              <span>
+                {formatDelta(medianDelta, deltaDigits)} {def.unit}
+              </span>
               <span className="muted">since 24 h ago</span>
             </>
           ) : (
             <span className="muted">No 24 h comparison at this hour</span>
           )}
-          {worst && live.max != null && (
+          {worst && worst.value != null && (
             <span className="national__worst">
-              Highest: {worst.name} <strong>{formatPm25(live.max)}</strong>
+              Highest: {worst.city.name}{' '}
+              <strong>{formatPollutantValue(def, worst.value)}</strong>
             </span>
           )}
         </div>
 
         <div className="national__spark">
           <Sparkline
-            values={national.medianSeries}
+            values={series}
             markerIndex={hourIdx}
             color="#93DACD"
             forecastColor="#FF6A3D"
             width={276}
             height={56}
-            ariaLabel="National median PM2.5, 48 hours observed and up to 72 hours ahead"
+            ariaLabel={`National median ${def.label}, 48 hours observed and up to 72 hours ahead`}
           />
           <div className="national__spark-axis" aria-hidden="true">
             <span>−48h</span>
@@ -161,44 +208,79 @@ export function LeftPanel({
           <div
             className="bands__bar"
             role="img"
-            aria-label={sortedBands
-              .map((b) => `${b.label}: ${live.bandCounts[b.id] ?? 0} cities`)
-              .join(', ')}
+            aria-label={legend.map((b) => `${b.label}: ${b.count} cities`).join(', ')}
           >
-            {sortedBands.map((b) => {
-              const count = live.bandCounts[b.id] ?? 0;
-              if (!count) return null;
+            {legend.map((b) => {
+              if (!b.count) return null;
               return (
                 <span
                   key={b.id}
                   className="bands__seg"
-                  style={{ flexGrow: count, background: b.color }}
-                  title={`${b.label}: ${count}`}
+                  style={{ flexGrow: b.count, background: b.color }}
+                  title={`${b.label}: ${b.count}`}
                 />
               );
             })}
           </div>
           <ul className="bands__legend">
-            {sortedBands.map((b) => (
+            {legend.map((b) => (
               <li key={b.id}>
                 <span className="dot" style={{ background: b.color }} />
                 <span className="bands__name">{b.label}</span>
-                <span className="bands__range">{BAND_RANGES[b.id]}</span>
-                <span className="bands__count">{live.bandCounts[b.id] ?? 0}</span>
+                <span className="bands__range">{b.range}</span>
+                <span className="bands__count">{b.count}</span>
               </li>
             ))}
           </ul>
+          <p className="bands__note">{def.referenceLabel}</p>
         </div>
+      </section>
+
+      <section className="pollutants" aria-label="Air lens pollutant selector">
+        <div className="pollutants__head">
+          <h2 className="section-title section-title--dark">Air lens</h2>
+          <span className="pollutants__note">select a pollutant</span>
+        </div>
+        <ul className="pollutants__list" role="list">
+          {POLLUTANTS.map((item) => {
+            const value = pollutantMedians[item.key];
+            const itemBand = bandForPollutant(item, value, background);
+            const active = item.key === pollutant;
+            const caption = ratioLabel(item.key, value, background);
+            return (
+              <li key={item.key}>
+                <button
+                  type="button"
+                  className={`pollutant-row ${active ? 'is-active' : ''}`}
+                  aria-pressed={active}
+                  onClick={() => onPollutant(item.key)}
+                >
+                  <span
+                    className="pollutant-row__dot"
+                    style={{ background: itemBand?.color ?? '#4A5A57' }}
+                    aria-hidden="true"
+                  />
+                  <span className="pollutant-row__label">{item.label}</span>
+                  <span className="pollutant-row__value">
+                    {formatPollutantValue(item, value)}
+                    <small>{item.unit}</small>
+                  </span>
+                  {caption && <span className="pollutant-row__caption">{caption}</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       </section>
 
       <section className="watch" aria-label="City watchlist">
         <div className="watch__head">
           <h2 className="section-title section-title--dark">City watchlist</h2>
-          <span className="watch__sort">PM2.5 · highest first</span>
+          <span className="watch__sort">{def.label} · highest first</span>
         </div>
         <ul className="watch__list">
           {rows.map((row, index) => {
-            const rowBand = bandForPm25(row.value);
+            const rowBand = bandForPollutant(def, row.value, background);
             const isSelected = row.city.id === selectedId;
             const isHovered = row.city.id === hoveredId;
             return (
@@ -212,7 +294,7 @@ export function LeftPanel({
                   onFocus={() => onHoverCity(row.city.id)}
                   onBlur={() => onHoverCity(null)}
                   aria-pressed={isSelected}
-                  aria-label={`${row.city.name}, ${row.city.state}: ${row.value == null ? 'no reading' : `${Math.round(row.value)} micrograms per cubic metre PM2.5, ${rowBand?.label}`}`}
+                  aria-label={`${row.city.name}, ${row.city.state}: ${row.value == null ? 'no reading' : `${formatPollutantValue(def, row.value)} ${def.unit} ${def.label}, ${rowBand?.label ?? ''}`}`}
                 >
                   <span className="watch-row__rank">{String(index + 1).padStart(2, '0')}</span>
                   <span
@@ -225,7 +307,9 @@ export function LeftPanel({
                     <small>{row.city.state}</small>
                   </span>
                   <span className="watch-row__figures">
-                    <span className="watch-row__value">{row.value == null ? '—' : Math.round(row.value)}</span>
+                    <span className="watch-row__value">
+                      {row.value == null ? '—' : formatPollutantValue(def, row.value)}
+                    </span>
                     {row.delta != null && Math.abs(row.delta) >= 1 ? (
                       <small
                         className={`watch-row__delta ${row.delta > 0 ? 'is-up' : 'is-down'}`}

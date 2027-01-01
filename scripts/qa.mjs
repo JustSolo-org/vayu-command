@@ -69,6 +69,63 @@ if (!only || only === 'desktop') {
   report.desktop = await dbg(page);
   await shot(page, 'desktop-globe');
 
+  // Air lens: switch the pollutant and re-encode the globe.
+  const demo = JSON.parse(fs.readFileSync(path.resolve('apps/web/public/data/demo.json'), 'utf8'));
+  report.valueChecks = [];
+  for (const [label, key, name] of [
+    ['NO₂', 'no2', 'desktop-globe-no2'],
+    ['CO₂', 'co2Ppm', 'desktop-globe-co2'],
+    ['AOD', 'aod', 'desktop-globe-aod'],
+  ]) {
+    await page.locator('.pollutant-row', { hasText: label }).first().click();
+    await page.waitForTimeout(900);
+    const state = await dbg(page);
+    report[`pollutant_${key}`] = state;
+    await shot(page, name);
+    const city = demo.cities.find((item) => item.id === state.selectedId);
+    const expected = city ? city.series[key][state.hourIdx] : null;
+    report.valueChecks.push({
+      pollutant: key,
+      city: state.selectedId,
+      hourIdx: state.hourIdx,
+      debugValue: state.pollutantValue,
+      demoJsonValue: expected,
+      match: expected === state.pollutantValue,
+    });
+  }
+  await page.locator('.pollutant-row', { hasText: 'PM2.5' }).first().click();
+  await page.waitForTimeout(700);
+
+  // Picking: click a top-value label's base (a different city).
+  const beforePick = await dbg(page);
+  let pick = { before: beforePick.selectedId, after: beforePick.selectedId, picked: false };
+  const labels = await page.locator('.globe-label:not(.is-selected)').all();
+  for (const label of labels) {
+    const box = await label.boundingBox();
+    if (!box) continue;
+    const name = (await label.innerText()).split('\n')[0].trim();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height + 2);
+    await page.waitForTimeout(500);
+    const after = await dbg(page);
+    if (after.selectedId !== beforePick.selectedId) {
+      pick = { before: beforePick.selectedId, after: after.selectedId, picked: true, label: name };
+      break;
+    }
+  }
+  report.pick = pick;
+  await shot(page, 'desktop-globe-picked');
+
+  // Hover tooltip on another top label's base.
+  const hoverLabel = page.locator('.globe-label:not(.is-selected)').first();
+  const hoverBox = await hoverLabel.boundingBox();
+  if (hoverBox) {
+    await page.mouse.move(hoverBox.x + hoverBox.width / 2, hoverBox.y + hoverBox.height + 2);
+    await page.waitForTimeout(500);
+    report.hoverTip = await page.locator('.globe-tip').first().innerText().catch(() => null);
+    await shot(page, 'desktop-globe-hover');
+    await page.mouse.move(700, 450);
+  }
+
   // Globe is the default view; switch to the MapLibre atlas for the India tools.
   await page.getByRole('button', { name: 'Map', exact: true }).click();
   await page.waitForFunction(() => window.__VAYU_DEBUG__?.ready === true && window.__VAYU_DEBUG__?.view === 'map', null, { timeout: 60000 });
@@ -152,6 +209,26 @@ if (!only || only === 'mobile') {
   await page.waitForTimeout(700);
   await shot(page, 'mobile-drawer');
 
+  await context.close();
+}
+
+// ---------------------------------------------------------------------------
+// Reduced motion globe (static plumes, no idle spin)
+// ---------------------------------------------------------------------------
+if (!only || only === 'reduced') {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    reducedMotion: 'reduce',
+  });
+  const page = await context.newPage();
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' || msg.type() === 'warning') logs.push(`[${msg.type()}] ${msg.text()}`);
+  });
+  page.on('pageerror', (err) => logs.push(`[pageerror] ${err.message}`));
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await waitReady(page);
+  report.reduced = await dbg(page);
+  await shot(page, 'desktop-globe-reduced');
   await context.close();
 }
 

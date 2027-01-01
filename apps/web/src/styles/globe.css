@@ -92,3 +92,100 @@
     display: none;
   }
 }
+
+/* --- Day 5: Air lens on the globe ---------------------------------------- */
+
+.globe-scene.is-hovering-city {
+  cursor: pointer;
+}
+
+.globe-labels {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.globe-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 3px 8px 4px;
+  border-radius: 3px;
+  border-bottom: 2px solid rgba(228, 87, 46, 0.55);
+  background: rgba(8, 24, 24, 0.82);
+  color: var(--paper);
+  white-space: nowrap;
+  opacity: 0;
+  will-change: transform;
+  transition: opacity 0.2s ease;
+}
+
+.globe-label.is-selected,
+.globe-label.is-hovered {
+  border-bottom-color: var(--vermilion);
+  background: rgba(8, 24, 24, 0.94);
+}
+
+.globe-label__name {
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.globe-label__value {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--patina);
+}
+
+.globe-label__value small {
+  font-size: 8px;
+  opacity: 0.72;
+}
+
+.globe-tip {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 230px;
+  padding: 8px 10px;
+  border: 1px solid var(--ink-line);
+  border-left: 2px solid var(--vermilion);
+  background: rgba(9, 27, 26, 0.95);
+  color: var(--paper);
+  font-size: 11px;
+  line-height: 1.35;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.globe-tip strong {
+  font-family: var(--font-display);
+  font-size: 12.5px;
+}
+
+.globe-tip span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--patina);
+}
+
+.globe-tip small {
+  font-size: 9.5px;
+  color: var(--ink-faint);
+}
+
+@media (max-width: 1100px) {
+  .globe-tip {
+    display: none;
+  }
+}

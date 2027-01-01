@@ -6,9 +6,10 @@ vermilion alert colour, and typography that carries hierarchy without cards insi
 
 > **Status.** The sections up to "Responsive behaviour" describe the shipped MapLibre atlas and
 > the Day 4 globe shell (Three.js globe is the default view; Map view keeps the full India
-> atlas). The last section, "Globe and lenses", specifies the accepted next phase: the shell
-> is built, while the pollutant selector, animated globe marks and carbon lens are **still
-> planned** ([ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
+> atlas). The Day 5 **Air lens** is built: pollutant selector, rising city plumes, ground halos,
+> labels, hover/click picking, pollutant-aware watchlist and the field-card fingerprint strip.
+> The remaining marks of "Globe and lenses" — wind flow threads, the trajectory smoke thread and
+> the carbon lens — are **still planned** ([ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
 > [ADR 0008](adr/0008-carbon-and-pollutant-lenses.md)).
 
 ## Principles
@@ -116,7 +117,7 @@ with headless Chromium at 1440×900 and 390×844 (DPR 2).
 
 ---
 
-## Globe and lenses (globe shell built Day 4; lenses and marks still planned)
+## Globe and lenses (globe shell built Day 4; Air lens built Day 5; fire, wind, trajectory and carbon still planned)
 
 The next phase makes the world the canvas and gives each phenomenon the mark it deserves. The rules
 below extend the principles above; they do not replace them.
