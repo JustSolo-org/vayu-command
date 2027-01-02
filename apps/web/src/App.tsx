@@ -23,6 +23,7 @@ import { clamp, compass16, compassName, isEditableTarget } from './lib/format';
 import { useInterpolatedValues, useMediaQuery, usePrefersReducedMotion } from './lib/hooks';
 import {
   backTrajectory,
+  buildStreamlines,
   firesUpToHour,
   summariseTrajectory,
   upwindFires,
@@ -276,6 +277,23 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
     [layers.columns, layers.fires, layers.wind, mode, showTrajectory, trajectory],
   );
 
+  // --- Globe marks (Day 6) --------------------------------------------------
+  // The globe mirrors the MapLibre layer semantics: forecast hides fires and
+  // trajectory; layer toggles show/hide the matching marks.
+  const globeFires = useMemo(() => {
+    if (!mapLayers.fires) return [] as typeof fires;
+    return firesUpToHour(fires, validIso, mode === 'origins' ? 36 : 24);
+  }, [fires, validIso, mapLayers.fires, mode]);
+  const globeStreamlines = useMemo(() => {
+    if (!mapLayers.wind) return [];
+    return buildStreamlines(fields, data.windSeeds, hourIdx, {
+      steps: 14,
+      stepHours: 2.4,
+      steering: 1.6,
+    });
+  }, [fields, data.windSeeds, hourIdx, mapLayers.wind]);
+  const globeTrajectory = showTrajectory && trajectory != null ? trajectory : null;
+
   // --- Camera requests ------------------------------------------------------
 
   const requestCamera = useCallback((kind: CameraKind, cityId?: string, hour?: number) => {
@@ -398,6 +416,12 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
       carbonLoaded: false,
       selectedId: selectedCity.id,
       pollutantValue: selectedCity.series[pollutantDef.series][hourIdx] ?? null,
+      mode,
+      globeFiresVisible: globeFires.length,
+      globeWindThreads: globeStreamlines.length,
+      globeTrajectory: globeTrajectory != null,
+      globeOriginLabel: globeTrajectory ? originLabel : null,
+      globeColumns: mapLayers.columns,
     };
   }, [
     effectiveView,
@@ -409,6 +433,12 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
     selectedCity,
     pollutantDef.series,
     hourIdx,
+    mode,
+    globeFires,
+    globeStreamlines,
+    globeTrajectory,
+    originLabel,
+    mapLayers.columns,
   ]);
 
   const switchMode = useCallback(
@@ -564,6 +594,13 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
               pollutant={pollutant}
               background={background}
               reduceMotion={reduceMotion}
+              mode={mode}
+              showColumns={mapLayers.columns}
+              firesVisible={globeFires}
+              streamlines={globeStreamlines}
+              trajectory={globeTrajectory}
+              originLabel={globeTrajectory ? originLabel : null}
+              windFields={fields}
               onSelectCity={handleMapSelect}
               onReady={handleGlobeReady}
             />

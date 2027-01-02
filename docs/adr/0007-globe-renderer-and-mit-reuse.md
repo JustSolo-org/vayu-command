@@ -1,6 +1,7 @@
 # ADR 0007 — Three.js globe renderer and reuse of MIT-licensed code
 
-- **Status:** Accepted — globe shell (Day 4) and Air lens (Day 5: pollutant selector, plumes, halos, picking, fingerprint) implemented; fire/wind/trajectory marks and the carbon lens still pending (Days 6–8) Fallback decision end of Day 5: globe continues.
+- **Status:** Accepted — globe shell (Day 4), Air lens (Day 5: pollutant selector, plumes, halos, picking, fingerprint) and fire embers, wind flow threads and the 48 h trajectory smoke thread (Day 6) implemented; the carbon lens is still pending (Days 7–8). Fallback decisions: end of Day 5 and Day 6, globe continues.
+
 - **Date:** 2026-12-27
 - **Deciders:** VAYU architecture
 

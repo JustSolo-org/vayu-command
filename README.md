@@ -7,9 +7,11 @@ serverless data plane, and a cartographic interface rather than a dashboard temp
 **Next phase (in progress):** the Three.js globe shell shipped on Day 4 (default view, with a
 Globe / Map switch) and the **Air lens** shipped on Day 5: a nine-pollutant selector, rising
 particle plumes with ground halos and labels, hover/click picking, a pollutant-aware rail,
-watchlist and field card with a pollutant fingerprint strip. Wind, trajectory, fire-ember
-marks, the national carbon lens from Our World in Data and the carbon CountryCard are still
-planned.
+watchlist and field card with a pollutant fingerprint strip. The Day 6 fire, wind and
+trajectory marks are built: fire embers drifting on the wind, wind flow threads with a
+travelling highlight, and the 48 h trajectory smoke thread with its origin ring and label
+(forecast hides fires and trajectory; Origins auto-fits the globe). The national carbon lens
+from Our World in Data and the carbon CountryCard are still planned.
 
 - **Project document:** [`docs/PROJECT.md`](docs/PROJECT.md) — scope, data, architecture, honesty rules, status
 - **Design + architecture:** [`ARCHITECTURE.md`](ARCHITECTURE.md) (engineering blueprint; §9.9 = planned globe and lenses)
@@ -113,12 +115,20 @@ background ramp), ink labels on the top cities, hover tooltip and click picking,
 national pulse / legend / watchlist, and the field-card pollutant fingerprint strip. The fallback
 decision at the end of Day 5 was **globe continues** — plumes, picking and drag all render cleanly.
 
+**Built on Day 6 — fire, wind and trajectory marks:** fire embers on the globe (size and
+brightness scale with FRP, flicker, drift along the same coarse city wind field used as a
+screening hint; recent 24 h fires, hidden in forecast), patina wind flow threads with a
+travelling highlight and fading tail, and a 48 h trajectory smoke thread from an origin ring to
+the selected city with a travelling head and a "48 h earlier · ≈N km " label. Origins
+auto-fits the globe to the trajectory midpoint; the left-rail layer toggles show or hide the
+right marks; forecast disables fires and the plume. Fallback decision end of Day 6: globe
+continues.
+
 **Still planned (not built yet):**
 
 | Planned | What it will add | Where it is specified |
 | --- | --- | --- |
-| Remaining globe marks | Wind flow threads, trajectory smoke thread, fire embers drifting on the wind, emission fountains and sector fan | `ARCHITECTURE.md` §9.9, [`docs/DESIGN.md`](docs/DESIGN.md) |
-| Carbon lens | Country fills (total CO₂ ↔ per capita), fuel mix, sector split, CountryCard with year and source; static `carbon.json` from OWID | [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md), `docs/DATA_CONTRACTS.md` §9.3 |
+| Carbon lens | Country fills (total CO₂ ↔ per capita), emission fountains, sector fan, fuel mix, sector split, CountryCard with year and source; static `carbon.json` from OWID | [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md), `docs/DATA_CONTRACTS.md` §9.3 |
 
 The data side (world cities, extended CAMS gases, global FIRMS, OWID `carbon.json`, snapshot v2) is
 built; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the reused code.

@@ -126,6 +126,61 @@ if (!only || only === 'desktop') {
     await page.mouse.move(700, 450);
   }
 
+  // Day 6: globe marks and layer toggles.
+  report.globeMarks = {};
+  report.globeMarks.initial = await dbg(page);
+  const toggleLayer = async (label, shotName) => {
+    await page.locator('.layer-toggle', { hasText: label }).click();
+    await page.waitForTimeout(600);
+    const state = await dbg(page);
+    if (shotName) await shot(page, shotName);
+    return state;
+  };
+  const firesOff = await toggleLayer('Fire detections', 'desktop-globe-fires-off');
+  const firesOn = await toggleLayer('Fire detections');
+  const windOff = await toggleLayer('Wind streamlines');
+  const windOn = await toggleLayer('Wind streamlines');
+  const columnsOff = await toggleLayer('PM2.5 columns');
+  const columnsOn = await toggleLayer('PM2.5 columns');
+  const plumeOn = await toggleLayer('48 h plume', 'desktop-globe-trajectory');
+  const plumeOff = await toggleLayer('48 h plume');
+  report.globeMarks.toggles = {
+    firesOff: firesOff.globeFiresShown,
+    firesOn: firesOn.globeFiresShown,
+    windOff: windOff.globeWindThreads,
+    windOn: windOn.globeWindThreads,
+    columnsOff: columnsOff.globeColumns,
+    columnsOn: columnsOn.globeColumns,
+    plumeOn: plumeOn.globeTrajectory,
+    plumeOnLabel: plumeOn.globeOriginLabel ?? null,
+    plumeOff: plumeOff.globeTrajectory,
+  };
+
+  // Origins on the globe: auto-fit, trajectory + origin label visible.
+  await page.getByRole('button', { name: /Origins/ }).click();
+  await page.waitForTimeout(1700);
+  report.globeOrigins = await dbg(page);
+  report.globeOriginsLabel = await page.locator('.globe-origin-label').innerText().catch(() => null);
+  await shot(page, 'desktop-globe-origins');
+
+  // Forecast on the globe: no fires, no trajectory, toggles disabled.
+  await page.getByRole('button', { name: /Forecast/ }).click();
+  await page.waitForTimeout(1700);
+  report.globeForecast = await dbg(page);
+  report.globeForecastTogglesDisabled = {
+    fires: await page.locator('.layer-toggle', { hasText: 'Fire detections' }).isDisabled(),
+    plume: await page.locator('.layer-toggle', { hasText: '48 h plume' }).isDisabled(),
+  };
+  await shot(page, 'desktop-globe-forecast');
+
+  // Back to Atlas (trajectory layer stays on from Origins, so turn it off).
+  await page.getByRole('button', { name: /Atlas/ }).click();
+  await page.waitForTimeout(900);
+  const plumeAfterAtlas = await page.locator('.layer-toggle', { hasText: '48 h plume' }).getAttribute('aria-checked');
+  if (plumeAfterAtlas === 'true') await toggleLayer('48 h plume');
+  await page.waitForTimeout(400);
+  await shot(page, 'desktop-globe-atlas');
+
   // Globe is the default view; switch to the MapLibre atlas for the India tools.
   await page.getByRole('button', { name: 'Map', exact: true }).click();
   await page.waitForFunction(() => window.__VAYU_DEBUG__?.ready === true && window.__VAYU_DEBUG__?.view === 'map', null, { timeout: 60000 });

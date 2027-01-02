@@ -1,11 +1,11 @@
 // VAYU globe shell. Uses three-globe (MIT) as an npm dependency; the night-side,
-// rim-glow and fire layers below are original shaders. No github-globe code is copied.
-// See THIRD_PARTY_NOTICES.md.
+// rim-glow, plume, fire ember, wind thread and trajectory layers below are
+// original shaders. No github-globe code is copied. See THIRD_PARTY_NOTICES.md.
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import ThreeGlobe from 'three-globe';
 import * as THREE from 'three';
-import type { AtlasData, City, Fire } from '../data/types';
+import type { AtlasData, City, Fire, Mode } from '../data/types';
 import {
   POLLUTANT_BY_KEY,
   bandForPollutant,
@@ -13,6 +13,7 @@ import {
   plumeStrength,
   type PollutantKey,
 } from '../data/pollutants';
+import { WindFieldSet, type BackTrajectory, type Streamline } from '../lib/wind';
 import { clamp } from '../lib/format';
 
 interface GlobeSceneProps {
@@ -22,6 +23,13 @@ interface GlobeSceneProps {
   pollutant: PollutantKey;
   background: number | null;
   reduceMotion: boolean;
+  mode: Mode;
+  showColumns: boolean;
+  firesVisible: Fire[];
+  streamlines: Streamline[];
+  trajectory: BackTrajectory | null;
+  originLabel: string | null;
+  windFields: WindFieldSet;
   onSelectCity(id: string): void;
   onReady?(): void;
 }
@@ -608,60 +616,353 @@ function GlobePicker({ cities, group, drag, onHover, onSelect }: GlobePickerProp
   return null;
 }
 
-function FireLayer({ fires }: { fires: Fire[] }) {
-  const high = useMemo(() => {
-    const rows = fires.filter((fire) => fire.confidence === 'high');
-    const positions = new Float32Array(rows.length * 3);
-    rows.forEach((fire, index) => {
-      positions.set(surfacePoint(fire.lat, fire.lon, 0.007), index * 3);
-    });
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const material = new THREE.PointsMaterial({
-      color: new THREE.Color('#ff5a2e'),
-      size: 2.1,
-      sizeAttenuation: true,
-      transparent: true,
-      opacity: 0.86,
-      depthWrite: false,
-    });
-    return new THREE.Points(geometry, material);
-  }, [fires]);
+const EMBER_VERTEX = /* glsl */ `
+  uniform float uTime;
+  attribute vec3 aBase;
+  attribute vec3 aColor;
+  attribute vec3 aDrift;
+  attribute float aSize;
+  attribute float aSeed;
+  attribute float aAlpha;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float phase = uTime * (0.35 + 0.4 * aSeed);
+    float sway = 0.5 - 0.5 * cos(phase);
+    vec3 radial = normalize(aBase);
+    vec3 pos = aBase + aDrift * sway + radial * (0.22 * (0.5 - 0.5 * cos(phase * 0.7)));
+    float flicker = 0.72 + 0.28 * sin(uTime * (2.2 + 3.4 * aSeed) + aSeed * 40.0);
+    vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = aSize * flicker * (520.0 / max(1.0, -mv.z));
+    vColor = aColor;
+    vAlpha = aAlpha * flicker;
+  }
+`;
 
-  const nominal = useMemo(() => {
-    const rows = fires.filter((fire) => fire.confidence !== 'high');
-    const positions = new Float32Array(rows.length * 3);
-    rows.forEach((fire, index) => {
-      positions.set(surfacePoint(fire.lat, fire.lon, 0.007), index * 3);
+const EMBER_FRAGMENT = /* glsl */ `
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float d = length(gl_PointCoord - vec2(0.5)) * 2.0;
+    if (d > 1.0) discard;
+    float halo = 1.0 - smoothstep(0.12, 1.0, d);
+    float core = 1.0 - smoothstep(0.0, 0.36, d);
+    float a = (core * 0.95 + halo * 0.38) * vAlpha;
+    if (a < 0.015) discard;
+    gl_FragColor = vec4(vColor * (0.72 + 0.5 * core), a);
+  }
+`;
+
+interface EmberLayerProps {
+  fires: Fire[];
+  fields: WindFieldSet;
+  hourIdx: number;
+  reduceMotion: boolean;
+  mobile: boolean;
+}
+
+/**
+ * Fire embers: one point cloud with a per-ember shader. FRP sets size and
+ * brightness (high-confidence detections are warmer and larger), each ember
+ * flickers and sways a little along the sampled wind field. No trails. Under
+ * reduced motion the cloud is static (uTime never advances).
+ */
+function EmberLayer({ fires, fields, hourIdx, reduceMotion, mobile }: EmberLayerProps) {
+  const geometry = useMemo(() => {
+    const bases: number[] = [];
+    const colors: number[] = [];
+    const drifts: number[] = [];
+    const sizes: number[] = [];
+    const seeds: number[] = [];
+    const alphas: number[] = [];
+    const rand = { value: 20270106 };
+
+    for (let i = 0; i < fires.length; i += 1) {
+      const fire = fires[i];
+      if (mobile && fire.confidence !== 'high' && i % 2 === 1) continue;
+      const high = fire.confidence === 'high';
+      const frp = Math.max(0, Number.isFinite(fire.frp) ? fire.frp : 0);
+      const level = clamp01(Math.log1p(frp) / Math.log1p(150));
+      const base = surfacePoint(fire.lat, fire.lon, 0.008);
+      const wind = fields.sample(fire.lat, fire.lon, hourIdx);
+      const [east, north] = tangentBasis(fire.lat, fire.lon);
+      let dx = east.x * wind.u + north.x * wind.v;
+      let dy = east.y * wind.u + north.y * wind.v;
+      let dz = east.z * wind.u + north.z * wind.v;
+      const length = Math.hypot(dx, dy, dz);
+      if (length > 1e-4) {
+        dx /= length;
+        dy /= length;
+        dz /= length;
+      } else {
+        dx = 0;
+        dy = 0;
+        dz = 0;
+      }
+      const drift = Math.min(1.9, 0.25 + wind.speed * 0.16);
+      const [r, g, b] = rgbOf(high ? '#ff7a45' : '#f0b451');
+      const bright = 0.82 + 0.28 * level;
+      bases.push(base[0], base[1], base[2]);
+      colors.push(Math.min(1, r * bright), Math.min(1, g * bright), Math.min(1, b * bright));
+      drifts.push(dx * drift, dy * drift, dz * drift);
+      sizes.push(
+        (high ? 3.1 + 5.0 * level : 1.9 + 2.5 * level) * (mobile ? 0.85 : 1),
+      );
+      seeds.push(seededRandom(rand));
+      alphas.push(high ? 0.94 : 0.62);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    const position = new THREE.Float32BufferAttribute(bases, 3);
+    geo.setAttribute('position', position);
+    geo.setAttribute('aBase', position);
+    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('aDrift', new THREE.Float32BufferAttribute(drifts, 3));
+    geo.setAttribute('aSize', new THREE.Float32BufferAttribute(sizes, 1));
+    geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
+    geo.setAttribute('aAlpha', new THREE.Float32BufferAttribute(alphas, 1));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 140);
+    return geo;
+  }, [fires, fields, hourIdx, mobile]);
+
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 } },
+        vertexShader: EMBER_VERTEX,
+        fragmentShader: EMBER_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+      }),
+    [],
+  );
+
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useEffect(() => () => material.dispose(), [material]);
+
+  useFrame((_state, delta) => {
+    if (reduceMotion) return;
+    material.uniforms.uTime.value += Math.min(delta, 0.05);
+  });
+
+  return <points geometry={geometry} material={material} frustumCulled={false} renderOrder={1} />;
+}
+
+const THREAD_VERTEX = /* glsl */ `
+  uniform float uTime;
+  uniform float uSpeed;
+  uniform float uTrail;
+  uniform float uBase;
+  uniform float uHighlight;
+  attribute float aProgress;
+  attribute float aSeed;
+  varying float vAlpha;
+  void main() {
+    float head = fract(aSeed + uTime * uSpeed);
+    float behind = fract(head - aProgress + 1.0);
+    float pulse = 1.0 - smoothstep(0.0, uTrail, behind);
+    vAlpha = min(1.0, uBase + pulse * uHighlight);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const THREAD_FRAGMENT = /* glsl */ `
+  uniform vec3 uColor;
+  varying float vAlpha;
+  void main() {
+    if (vAlpha < 0.012) discard;
+    gl_FragColor = vec4(uColor, vAlpha);
+  }
+`;
+
+interface ThreadLine {
+  points: [number, number][];
+  progress: number[];
+  seed: number;
+}
+
+/** Builds GL_LINES segments above the sphere from [lon, lat] paths. */
+function buildThreadGeometry(lines: ThreadLine[], altitude: number): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const progresses: number[] = [];
+  const seeds: number[] = [];
+  for (const line of lines) {
+    for (let i = 1; i < line.points.length; i += 1) {
+      const [lonA, latA] = line.points[i - 1];
+      const [lonB, latB] = line.points[i];
+      const a = surfacePoint(latA, lonA, altitude);
+      const b = surfacePoint(latB, lonB, altitude);
+      positions.push(a[0], a[1], a[2], b[0], b[1], b[2]);
+      progresses.push(line.progress[i - 1] ?? 0, line.progress[i] ?? 1);
+      seeds.push(line.seed, line.seed);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('aProgress', new THREE.Float32BufferAttribute(progresses, 1));
+  geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 140);
+  return geo;
+}
+
+interface WindThreadLayerProps {
+  streamlines: Streamline[];
+  reduceMotion: boolean;
+}
+
+/**
+ * Wind flow threads: thin patina filaments above the surface with a highlight
+ * travelling along each line and fading behind it. Reduced motion draws the
+ * same threads statically.
+ */
+function WindThreadLayer({ streamlines, reduceMotion }: WindThreadLayerProps) {
+  const geometry = useMemo(() => {
+    const lines: ThreadLine[] = streamlines.map((line, index) => {
+      const last = Math.max(1, line.path.length - 1);
+      return {
+        points: line.path,
+        progress: line.path.map((_, i) => i / last),
+        seed: (index * 0.61803398875) % 1,
+      };
     });
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const material = new THREE.PointsMaterial({
-      color: new THREE.Color('#f0b451'),
-      size: 1.45,
-      sizeAttenuation: true,
-      transparent: true,
-      opacity: 0.62,
-      depthWrite: false,
-    });
-    return new THREE.Points(geometry, material);
-  }, [fires]);
+    return buildThreadGeometry(lines, 0.011);
+  }, [streamlines]);
+
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uSpeed: { value: 0.11 },
+          uTrail: { value: 0.22 },
+          uBase: { value: 0.14 },
+          uHighlight: { value: 0.82 },
+          uColor: { value: new THREE.Color('#54C6B0') },
+        },
+        vertexShader: THREAD_VERTEX,
+        fragmentShader: THREAD_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+      }),
+    [],
+  );
+
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useEffect(() => () => material.dispose(), [material]);
+
+  useFrame((_state, delta) => {
+    if (reduceMotion) return;
+    material.uniforms.uTime.value += Math.min(delta, 0.05);
+  });
+
+  if (streamlines.length === 0) return null;
+  return <lineSegments geometry={geometry} material={material} frustumCulled={false} renderOrder={4} />;
+}
+
+interface TrajectoryLayerProps {
+  trajectory: BackTrajectory;
+  reduceMotion: boolean;
+}
+
+/**
+ * 48 h back-trajectory: a faint copper-vermilion thread from the origin ring
+ * to the selected city, with a head travelling toward the city and a fading
+ * trail behind it. The origin ring pulses once and settles.
+ */
+function TrajectoryLayer({ trajectory, reduceMotion }: TrajectoryLayerProps) {
+  const geometry = useMemo(() => {
+    const progress = trajectory.timestamps.map((stamp) =>
+      clamp01(stamp / Math.max(1, trajectory.hours)),
+    );
+    return buildThreadGeometry(
+      [{ points: trajectory.path, progress, seed: 0 }],
+      0.02,
+    );
+  }, [trajectory]);
+
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uSpeed: { value: 0.16 },
+          uTrail: { value: 0.4 },
+          uBase: { value: 0.26 },
+          uHighlight: { value: 0.95 },
+          uColor: { value: new THREE.Color('#ff8a5c') },
+        },
+        vertexShader: THREAD_VERTEX,
+        fragmentShader: THREAD_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+      }),
+    [],
+  );
+
+  const ringGeo = useMemo(() => new THREE.RingGeometry(1.5, 2.3, 44), []);
+  const ringMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ff6a3d'),
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    [],
+  );
+  const ring = useRef<THREE.Mesh | null>(null);
+  const pulse = useRef(0);
+
+  const ringTransform = useMemo(() => {
+    const [lat, lon] = trajectory.origin;
+    const position = new THREE.Vector3(...surfacePoint(lat, lon, 0.014));
+    const quaternion = new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0, 0, 1),
+      position.clone().normalize(),
+    );
+    return { position, quaternion };
+  }, [trajectory]);
+
+  const key = `${trajectory.endHour}:${trajectory.origin[0].toFixed(2)}:${trajectory.origin[1].toFixed(2)}`;
+  useEffect(() => {
+    pulse.current = 0;
+  }, [key]);
 
   useEffect(
     () => () => {
-      for (const points of [high, nominal]) {
-        points.geometry.dispose();
-        (points.material as THREE.Material).dispose();
-      }
+      geometry.dispose();
+      material.dispose();
+      ringGeo.dispose();
+      ringMat.dispose();
     },
-    [high, nominal],
+    [geometry, material, ringGeo, ringMat],
   );
 
+  useFrame((_state, delta) => {
+    const dt = Math.min(delta, 0.05);
+    if (!reduceMotion) material.uniforms.uTime.value += dt;
+    pulse.current = Math.min(1.2, pulse.current + dt);
+    if (ring.current) {
+      const p = Math.min(1, pulse.current / 1.1);
+      ring.current.scale.setScalar(reduceMotion ? 1 : 1 + 0.55 * Math.pow(1 - p, 3));
+      ringMat.opacity = reduceMotion ? 0.9 : 0.35 + 0.6 * p;
+    }
+  });
+
   return (
-    <>
-      <primitive object={high} />
-      <primitive object={nominal} />
-    </>
+    <group>
+      <lineSegments geometry={geometry} material={material} frustumCulled={false} renderOrder={5} />
+      <mesh
+        ref={ring}
+        geometry={ringGeo}
+        material={ringMat}
+        position={ringTransform.position}
+        quaternion={ringTransform.quaternion}
+        renderOrder={6}
+      />
+    </group>
   );
 }
 
@@ -670,6 +971,13 @@ interface GlobeRigProps {
   india: GeoFeature[];
   cities: City[];
   fires: Fire[];
+  fields: WindFieldSet;
+  streamlines: Streamline[];
+  trajectory: BackTrajectory | null;
+  originLabel: string | null;
+  originEl: RefObject<HTMLDivElement | null>;
+  mode: Mode;
+  showColumns: boolean;
   selectedId: string;
   sun: THREE.Vector3;
   drag: RefObject<DragState>;
@@ -689,6 +997,13 @@ function GlobeRig({
   india,
   cities,
   fires,
+  fields,
+  streamlines,
+  trajectory,
+  originLabel,
+  originEl,
+  mode,
+  showColumns,
   selectedId,
   sun,
   drag,
@@ -798,6 +1113,34 @@ function GlobeRig({
     }
   }, [camera, size.width, size.height]);
 
+  // Origins auto-fit: turn the globe so the 48 h trajectory (origin → city)
+  // is centred in view. One-shot per trajectory change; dragging still works.
+  useEffect(() => {
+    const w = window as unknown as { __VAYU_DEBUG__?: Record<string, unknown> };
+    if (mode !== 'origins' || !trajectory) {
+      if (w.__VAYU_DEBUG__?.globeOriginFit) {
+        w.__VAYU_DEBUG__ = { ...w.__VAYU_DEBUG__, globeOriginFit: false };
+      }
+      return;
+    }
+    const pts = trajectory.path;
+    const mid = pts[Math.floor(pts.length / 2)] ?? [trajectory.origin[1], trajectory.origin[0]];
+    const current = drag.current;
+    if (current) {
+      current.yaw = -(mid[0] * Math.PI) / 180;
+      current.pitch = clampPitch((mid[1] * Math.PI) / 180);
+      current.vy = 0;
+      current.vx = 0;
+      current.interacted = true;
+    }
+    w.__VAYU_DEBUG__ = {
+      ...(w.__VAYU_DEBUG__ ?? {}),
+      globeOriginFit: true,
+      globeOriginFitLon: Number(mid[0].toFixed(1)),
+      globeOriginFitLat: Number(mid[1].toFixed(1)),
+    };
+  }, [mode, trajectory, selectedId, drag]);
+
   useFrame((_state, delta) => {
     const current = drag.current;
     if (!current || !group.current) return;
@@ -842,31 +1185,59 @@ function GlobeRig({
         el.style.opacity = facing ? '1' : '0';
       }
     }
+
+    // Project the "48 h earlier" origin label while the trajectory is visible.
+    const origin = originEl.current;
+    if (origin && trajectory && originLabel) {
+      group.current.updateMatrixWorld();
+      const base = surfacePoint(trajectory.origin[0], trajectory.origin[1], 0.03);
+      scratch.point.set(base[0], base[1], base[2]).applyMatrix4(group.current.matrixWorld);
+      scratch.normal.copy(scratch.point).sub(group.current.position);
+      scratch.view.copy(camera.position).sub(scratch.point);
+      const facing = scratch.normal.dot(scratch.view) > 0;
+      scratch.screen.copy(scratch.point).project(camera);
+      const x = (scratch.screen.x * 0.5 + 0.5) * size.width;
+      const y = (-scratch.screen.y * 0.5 + 0.5) * size.height;
+      origin.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -145%)`;
+      origin.style.opacity = facing ? '1' : '0';
+    }
   });
 
   return (
     <group ref={group}>
       <primitive object={globe} />
-      <FireLayer fires={fires} />
-      <HaloLayer
-        cities={cities}
-        pollutant={pollutant}
+      <EmberLayer
+        fires={fires}
+        fields={fields}
         hourIdx={hourIdx}
-        background={background}
-        selectedId={selectedId}
-        hoveredId={hoveredId}
-        mobile={mobile}
-      />
-      <PlumeLayer
-        cities={cities}
-        pollutant={pollutant}
-        hourIdx={hourIdx}
-        background={background}
-        selectedId={selectedId}
-        hoveredId={hoveredId}
         reduceMotion={reduceMotion}
         mobile={mobile}
       />
+      <WindThreadLayer streamlines={streamlines} reduceMotion={reduceMotion} />
+      {trajectory && <TrajectoryLayer trajectory={trajectory} reduceMotion={reduceMotion} />}
+      {showColumns && (
+        <>
+          <HaloLayer
+            cities={cities}
+            pollutant={pollutant}
+            hourIdx={hourIdx}
+            background={background}
+            selectedId={selectedId}
+            hoveredId={hoveredId}
+            mobile={mobile}
+          />
+          <PlumeLayer
+            cities={cities}
+            pollutant={pollutant}
+            hourIdx={hourIdx}
+            background={background}
+            selectedId={selectedId}
+            hoveredId={hoveredId}
+            reduceMotion={reduceMotion}
+            mobile={mobile}
+          />
+        </>
+      )}
       <NightOverlay direction={sun} />
       <RimGlow />
       <GlobePicker
@@ -887,6 +1258,13 @@ export default function GlobeScene({
   pollutant,
   background,
   reduceMotion,
+  mode,
+  showColumns,
+  firesVisible,
+  streamlines,
+  trajectory,
+  originLabel,
+  windFields,
   onSelectCity,
   onReady,
 }: GlobeSceneProps) {
@@ -899,6 +1277,7 @@ export default function GlobeScene({
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
   const hoverIdRef = useRef<string | null>(null);
   const labelEls = useRef<Map<string, HTMLDivElement | null>>(new Map());
+  const originEl = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const handleHover = useCallback((id: string | null, x: number, y: number) => {
@@ -1002,6 +1381,10 @@ export default function GlobeScene({
         globeFires: fires.length,
         globeWorldFeatures: world.length,
         globeIndiaFeatures: india.length,
+        globeFiresShown: firesVisible.length,
+        globeWindThreads: streamlines.length,
+        globeTrajectory: trajectory != null,
+        globeMode: mode,
       };
       onReady?.();
     }, 650);
@@ -1022,8 +1405,26 @@ export default function GlobeScene({
       globePollutant: def.label,
       globeHovered: hover?.id ?? null,
       globeReady: readySent.current,
+      globeMode: mode,
+      globeFiresShown: firesVisible.length,
+      globeWindThreads: streamlines.length,
+      globeTrajectory: trajectory != null,
+      globeOriginLabel: trajectory ? originLabel : null,
     };
-  }, [world, india, hourIdx, selectedId, pollutant, def.label, hover]);
+  }, [
+    world,
+    india,
+    hourIdx,
+    selectedId,
+    pollutant,
+    def.label,
+    hover,
+    mode,
+    firesVisible,
+    streamlines,
+    trajectory,
+    originLabel,
+  ]);
 
   useEffect(() => {
     if (selectedId) drag.current.interacted = true;
@@ -1120,7 +1521,14 @@ export default function GlobeScene({
             world={world}
             india={india}
             cities={cities}
-            fires={fires}
+            fires={firesVisible}
+            fields={windFields}
+            streamlines={streamlines}
+            trajectory={trajectory}
+            originLabel={originLabel}
+            originEl={originEl}
+            mode={mode}
+            showColumns={showColumns}
             selectedId={selectedId}
             sun={sun}
             drag={drag}
@@ -1138,6 +1546,12 @@ export default function GlobeScene({
       ) : (
         <div className="globe-scene__loading" role="status">
           Drawing the globe…
+        </div>
+      )}
+      {ready && trajectory && originLabel && (
+        <div ref={originEl} className="globe-origin-label" aria-hidden="true">
+          <span className="globe-origin-label__mark" />
+          <span>{originLabel}</span>
         </div>
       )}
       {ready && (

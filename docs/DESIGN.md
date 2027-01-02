@@ -8,8 +8,10 @@ vermilion alert colour, and typography that carries hierarchy without cards insi
 > the Day 4 globe shell (Three.js globe is the default view; Map view keeps the full India
 > atlas). The Day 5 **Air lens** is built: pollutant selector, rising city plumes, ground halos,
 > labels, hover/click picking, pollutant-aware watchlist and the field-card fingerprint strip.
-> The remaining marks of "Globe and lenses" — wind flow threads, the trajectory smoke thread and
-> the carbon lens — are **still planned** ([ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
+> The Day 6 **fire, wind and trajectory marks** are built too: fire embers drifting on the wind,
+> wind flow threads with a travelling highlight, and the 48 h trajectory smoke thread with its
+> origin ring and "48 h earlier" label (forecast hides fires and trajectory; Origins auto-fits the
+> globe). The carbon lens is **still planned** ([ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
 > [ADR 0008](adr/0008-carbon-and-pollutant-lenses.md)).
 
 ## Principles
@@ -117,7 +119,7 @@ with headless Chromium at 1440×900 and 390×844 (DPR 2).
 
 ---
 
-## Globe and lenses (globe shell built Day 4; Air lens built Day 5; fire, wind, trajectory and carbon still planned)
+## Globe and lenses (globe shell Day 4; Air lens Day 5; fire, wind and trajectory marks Day 6; carbon lens still planned)
 
 The next phase makes the world the canvas and gives each phenomenon the mark it deserves. The rules
 below extend the principles above; they do not replace them.

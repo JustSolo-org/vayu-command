@@ -28,7 +28,7 @@ resulting architecture.
 | Cost | ₹0 on the free tiers listed in the roadmap, with explicit guardrails (§11) |
 | Honesty rule | Every number states its provenance. A modelled field is never labelled a measurement; a missing forecast stays blank; a trajectory is never proof of blame |
 
-**Planned expansion — accepted direction, not built yet.** Spec in §9.9, decisions in
+**Planned expansion — partly built (globe, Air lens, fire/wind/trajectory marks); carbon lens still planned.** Spec in §9.9, decisions in
 [ADR 0007](docs/adr/0007-globe-renderer-and-mit-reuse.md) and
 [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md), data contracts in
 [`docs/DATA_CONTRACTS.md`](docs/DATA_CONTRACTS.md) §9.
@@ -56,7 +56,8 @@ resulting architecture.
 | CI (`.github/workflows/ci.yml`), `vercel.json` | **CI green; Vercel not deployed yet** | Push CI passed; Vercel deploy scheduled Day 8 (G2) |
 | Local assistant (`assistant/`) | **Code + eval harness built; offline selftests pass** | 18 assistant checks + eval-harness selftest; a live run needs Ollama and a Supabase project |
 | LightGBM models (`models/`) | **Pipeline built; no model committed** | `vayu backfill → build-panel → train` works; `ingest-hourly` skips forecasts cleanly if `manifest.json` is absent, and the UI says so |
-| Globe shell and Air lens (§9.9, Days 4–5) | **Built & verified in headless Chromium; fire/wind/trajectory marks and the carbon lens not built yet** | Lazy `GlobeScene` chunk (2,199.12 kB / 625.75 kB gzip, under the 700 kB budget): ink sphere, copper rim, paper India + dot-grain world, graticule, sun terminator, global fires, city points, orbit inertia + idle spin, Globe / Map switch, error boundary fallback to Map. **Day 5 Air lens:** nine-pollutant selector (PM2.5, PM10, NO₂, SO₂, O₃, CO, CO₂, CH₄, AOD) in the left rail, rising city plumes + ground halos driven by the selected pollutant, labels, hover tooltip and click picking, pollutant-aware national pulse / legend / watchlist, field-card fingerprint strip. Playwright 1440×900 and 390×844 screenshots; `window.__VAYU_DEBUG__.view === 'globe'`, `pollutant`; zero console errors. Remaining (Days 6–7): wind/trajectory/carbon marks, CountryCard, world-city search |
+| Globe shell, Air lens and fire/wind/trajectory marks (§9.9, Days 4–6) | **Built & verified in headless Chromium; the carbon lens and CountryCard not built yet** | Lazy `GlobeScene` chunk (2,205.84 kB / 627.62 kB gzip, under the 700 kB budget): ink sphere, copper rim, paper India + dot-grain world, graticule, sun terminator, city points, orbit inertia + idle spin, Globe / Map switch, error boundary fallback to Map. **Day 5 Air lens:** nine-pollutant selector (PM2.5, PM10, NO₂, SO₂, O₃, CO, CO₂, CH₄, AOD) in the left rail, rising city plumes + ground halos driven by the selected pollutant, labels, hover tooltip and click picking, pollutant-aware national pulse / legend / watchlist, field-card fingerprint strip. **Day 6 marks:** fire embers (FRP-scaled size/brightness, flicker, drift along the city wind field; hidden in forecast), patina wind flow threads with a travelling highlight, 48 h trajectory smoke thread with origin ring and "48 h earlier" label; Origins auto-fits the globe to the trajectory midpoint; layer toggles show/hide the right marks. Playwright 1440×900 and 390×844 screenshots; `window.__VAYU_DEBUG__` mode/layer fields; zero console errors. Remaining (Days 7–8): carbon lens, CountryCard, world-city search |
+
 | Extended data (world cities, CO₂ / CH₄ / AOD / dust, OWID carbon, global FIRMS) | **In the engine and snapshot v2 (Day 3)** | 96 cities (40 India + 56 world), gas series in `demo.json`, `carbon.json` (220 countries, OWID 2025 / gas 2024 / sectors 2023), global FIRMS downsampled to 7,067 fires, `world-countries.geojson` (177 features); engine 36 tests pass |
 
 ---
@@ -650,10 +651,11 @@ body, IBM Plex Mono for numerics. No purple gradients, no pill-card grids, no tr
 eyebrows, no rounded generic cards. Full tokens and rationale: `apps/web/src/styles/base.css` and
 [`docs/DESIGN.md`](docs/DESIGN.md).
 
-### 9.9 Globe renderer and lens model — planned, not built yet
+### 9.9 Globe renderer and lens model — built in parts (globe shell, Air lens, fire/wind/trajectory marks); carbon lens still planned
 
-> **Status:** accepted direction, specified here so the build days (Day 4–8 of the 15-day plan) have
-> a contract. Nothing in this subsection exists in the current bundle. Contracts for the new data are
+> **Status:** Days 4–6 of the 15-day plan are built and verified in the repository (globe shell,
+> Air lens, fire embers, wind flow threads and the trajectory smoke thread). The carbon lens and
+> CountryCard (Day 7) are still planned. Contracts for the new data are
 > in [`docs/DATA_CONTRACTS.md`](docs/DATA_CONTRACTS.md) §9; visual language in
 > [`docs/DESIGN.md`](docs/DESIGN.md) "Globe and lenses (planned)".
 
