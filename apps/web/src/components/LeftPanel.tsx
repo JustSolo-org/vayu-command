@@ -11,9 +11,28 @@ import {
   ratioFor,
   type PollutantKey,
 } from '../data/pollutants';
+import {
+  CARBON_MEASURES,
+  CARBON_RAMP,
+  carbonCap,
+  carbonColor,
+  carbonMeasureValue,
+  countriesByMeasure,
+  formatCarbon,
+  type CarbonData,
+  type CarbonMeasure,
+} from '../data/carbon';
 import { formatDelta } from '../lib/format';
 import { ArrowDownIcon, ArrowUpIcon, CloseIcon } from './Icons';
 import { Sparkline } from './Sparkline';
+
+export type LensKey = 'air' | 'carbon';
+
+const LENS_META: Array<{ key: LensKey | 'fire'; label: string; planned?: boolean }> = [
+  { key: 'air', label: 'Air' },
+  { key: 'fire', label: 'Fire', planned: true },
+  { key: 'carbon', label: 'Carbon' },
+];
 
 interface LeftPanelProps {
   data: AtlasData;
@@ -31,6 +50,13 @@ interface LeftPanelProps {
   onHoverCity(id: string | null): void;
   onToggleLayer(key: keyof LayerState): void;
   onPollutant(key: PollutantKey): void;
+  lens: LensKey;
+  onLens(key: LensKey): void;
+  carbon: CarbonData | null;
+  carbonMeasure: CarbonMeasure;
+  carbonCountry: string | null;
+  onCarbonMeasure(measure: CarbonMeasure): void;
+  onSelectCountry(iso3: string): void;
 }
 
 const LAYER_META: Array<{ key: keyof LayerState; label: string; disabledInForecast?: boolean }> = [
@@ -70,9 +96,25 @@ export function LeftPanel({
   onHoverCity,
   onToggleLayer,
   onPollutant,
+  lens,
+  onLens,
+  carbon,
+  carbonMeasure,
+  carbonCountry,
+  onCarbonMeasure,
+  onSelectCountry,
 }: LeftPanelProps) {
   const { cities, meta } = data;
   const def = POLLUTANT_BY_KEY[pollutant];
+
+  const carbonRows = useMemo(
+    () => (carbon ? countriesByMeasure(carbon.countries, carbonMeasure).slice(0, 12) : []),
+    [carbon, carbonMeasure],
+  );
+  const carbonCapValue = useMemo(
+    () => carbonCap(carbon?.countries ?? [], carbonMeasure),
+    [carbon, carbonMeasure],
+  );
 
   const series = useMemo(
     () => pollutantNationalSeries(cities, pollutant, meta.hours.length),
@@ -136,6 +178,27 @@ export function LeftPanel({
         </button>
       </div>
 
+      <nav className="lens-nav" aria-label="Lens">
+        {LENS_META.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`lens-nav__btn ${lens === item.key ? 'is-active' : ''}`}
+            aria-pressed={lens === item.key}
+            disabled={item.planned}
+            title={item.planned ? 'Fire lens is planned' : undefined}
+            onClick={() => {
+              if (!item.planned && item.key !== 'fire') onLens(item.key);
+            }}
+          >
+            {item.label}
+            {item.planned && <small>planned</small>}
+          </button>
+        ))}
+      </nav>
+
+      {lens === 'air' ? (
+        <>
       <section className="national" aria-label={`National ${def.label} now`}>
         <div className="national__head">
           <h2 className="section-title section-title--dark">National pulse</h2>
@@ -327,7 +390,112 @@ export function LeftPanel({
           })}
         </ul>
       </section>
+        </>
+      ) : (
+        <>
+          <section className="national" aria-label="Carbon emissions">
+            <div className="national__head">
+              <h2 className="section-title section-title--dark">Carbon lens</h2>
+              <span className="national__stamp">{carbon?.world.year ?? '—'}</span>
+            </div>
+            <div className="national__metric">
+              <div className="national__figure">
+                <span className="national__value">
+                  {carbon ? (carbon.world.co2 / 1000).toFixed(2) : '—'}
+                </span>
+                <span className="national__unit">
+                  Gt CO₂ / yr
+                  <small>
+                    world total · {carbon?.world.year ?? '—'} · territorial, annual
+                  </small>
+                </span>
+              </div>
+            </div>
+            <p className="bands__note">
+              Our World in Data CO₂ dataset (CC BY 4.0). Country fills and fountains show the
+              selected measure. Emissions are territorial and annual — not the CO₂ in the air at a
+              place today.
+            </p>
+          </section>
 
+          <section className="pollutants" aria-label="Carbon measure">
+            <div className="pollutants__head">
+              <h2 className="section-title section-title--dark">Measure</h2>
+              <span className="pollutants__note">total ↔ per person</span>
+            </div>
+            <div className="carbon-toggle" role="group" aria-label="Carbon measure">
+              {(['total', 'perCapita'] as const).map((measure) => (
+                <button
+                  key={measure}
+                  type="button"
+                  className={`carbon-toggle__btn ${carbonMeasure === measure ? 'is-active' : ''}`}
+                  aria-pressed={carbonMeasure === measure}
+                  onClick={() => onCarbonMeasure(measure)}
+                >
+                  {CARBON_MEASURES[measure].label}
+                </button>
+              ))}
+            </div>
+            <div className="bands">
+              <div
+                className="bands__bar bands__bar--ramp"
+                style={{ background: `linear-gradient(90deg, ${CARBON_RAMP.join(', ')})` }}
+                role="img"
+                aria-label={`${CARBON_MEASURES[carbonMeasure].legendTitle} colour ramp`}
+              />
+              <div className="carbon-ramp__axis" aria-hidden="true">
+                <span>0</span>
+                <span>{formatCarbon(carbonCapValue, carbonMeasure)} · 95th pct cap</span>
+              </div>
+              <p className="bands__note">{CARBON_MEASURES[carbonMeasure].note}</p>
+            </div>
+          </section>
+
+          <section className="watch" aria-label="Country emissions">
+            <div className="watch__head">
+              <h2 className="section-title section-title--dark">Top emitters</h2>
+              <span className="watch__sort">{CARBON_MEASURES[carbonMeasure].label} · highest first</span>
+            </div>
+            <ul className="watch__list">
+              {carbonRows.map((country, index) => {
+                const value = carbonMeasureValue(country, carbonMeasure);
+                const isSelected = country.iso3 === carbonCountry;
+                return (
+                  <li key={country.iso3}>
+                    <button
+                      type="button"
+                      className={`watch-row ${isSelected ? 'is-selected' : ''}`}
+                      onClick={() => onSelectCountry(country.iso3)}
+                      aria-pressed={isSelected}
+                      aria-label={`${country.name}: ${formatCarbon(value, carbonMeasure)} CO₂, ${country.year ?? ''}`}
+                    >
+                      <span className="watch-row__rank">{String(index + 1).padStart(2, '0')}</span>
+                      <span
+                        className="watch-row__bar"
+                        style={{ background: carbonColor(value, carbonCapValue) }}
+                        aria-hidden="true"
+                      />
+                      <span className="watch-row__name">
+                        <strong>{country.name}</strong>
+                        <small>
+                          {carbonMeasure === 'total'
+                            ? `${country.shareGlobalPct != null ? `${country.shareGlobalPct.toFixed(1)}% of world` : 'share n/a'} · ${country.year ?? ''}`
+                            : `${country.year ?? ''}`}
+                        </small>
+                      </span>
+                      <span className="watch-row__figures">
+                        <span className="watch-row__value">{formatCarbon(value, carbonMeasure)}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        </>
+      )}
+
+      {lens === 'air' && (
       <section className="layers" aria-label="Map layers">
         <div className="layers__head">
           <h2 className="section-title section-title--dark">Map layers</h2>
@@ -366,6 +534,7 @@ export function LeftPanel({
           })}
         </div>
       </section>
+      )}
     </aside>
   );
 }

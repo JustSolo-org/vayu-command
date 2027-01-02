@@ -14,7 +14,19 @@ import {
   type PollutantKey,
 } from '../data/pollutants';
 import { WindFieldSet, type BackTrajectory, type Streamline } from '../lib/wind';
+import {
+  SECTORS,
+  carbonCap,
+  carbonColor,
+  carbonMeasureValue,
+  findCountry,
+  type CarbonCountry,
+  type CarbonData,
+  type CarbonMeasure,
+} from '../data/carbon';
 import { clamp } from '../lib/format';
+
+export type GlobeLens = 'air' | 'carbon';
 
 interface GlobeSceneProps {
   data: AtlasData;
@@ -30,7 +42,12 @@ interface GlobeSceneProps {
   trajectory: BackTrajectory | null;
   originLabel: string | null;
   windFields: WindFieldSet;
+  lens: GlobeLens;
+  carbon: CarbonData | null;
+  carbonMeasure: CarbonMeasure;
+  carbonCountry: string | null;
   onSelectCity(id: string): void;
+  onSelectCountry(iso3: string): void;
   onReady?(): void;
 }
 
@@ -966,6 +983,368 @@ function TrajectoryLayer({ trajectory, reduceMotion }: TrajectoryLayerProps) {
   );
 }
 
+// --- Carbon lens layers -----------------------------------------------------
+
+type Ring = number[][];
+
+function featureOuterRings(feature: GeoFeature): Ring[] {
+  const geometry = feature.geometry as { type?: string; coordinates?: unknown } | null;
+  if (!geometry || !geometry.coordinates) return [];
+  if (geometry.type === 'Polygon') {
+    const rings = geometry.coordinates as Ring[];
+    return rings.length && Array.isArray(rings[0]) ? [rings[0]] : [];
+  }
+  if (geometry.type === 'MultiPolygon') {
+    const polygons = geometry.coordinates as Ring[][];
+    return polygons.map((polygon) => polygon[0]).filter((ring) => Array.isArray(ring));
+  }
+  return [];
+}
+
+function ringArea(ring: Ring): number {
+  let area = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i += 1) {
+    area += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+  }
+  return Math.abs(area) / 2;
+}
+
+function ringCentroid(ring: Ring): [number, number] {
+  let a = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i += 1) {
+    const cross = ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
+    a += cross;
+    cx += (ring[j][0] + ring[i][0]) * cross;
+    cy += (ring[j][1] + ring[i][1]) * cross;
+  }
+  if (Math.abs(a) < 1e-9) {
+    const mid = ring[Math.floor(ring.length / 2)] ?? [0, 0];
+    return [mid[1], mid[0]];
+  }
+  return [cy / (3 * a), cx / (3 * a)];
+}
+
+/** Centroid [lat, lon] of the largest ring of a country polygon. */
+function featureCentroid(feature: GeoFeature): [number, number] | null {
+  const rings = featureOuterRings(feature);
+  if (!rings.length) return null;
+  let best = rings[0];
+  let bestArea = -1;
+  for (const ring of rings) {
+    const area = ringArea(ring);
+    if (area > bestArea) {
+      bestArea = area;
+      best = ring;
+    }
+  }
+  return ringCentroid(best);
+}
+
+function pointInRing(ring: Ring, lon: number, lat: number): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i += 1) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function pointInFeature(feature: GeoFeature, lon: number, lat: number): boolean {
+  return featureOuterRings(feature).some((ring) => pointInRing(ring, lon, lat));
+}
+
+const FOUNTAIN_VERTEX = /* glsl */ `
+  uniform float uTime;
+  attribute vec3 aBase;
+  attribute vec3 aColor;
+  attribute vec3 aDrift;
+  attribute float aSeed;
+  attribute float aSpeed;
+  attribute float aHeight;
+  attribute float aSize;
+  attribute float aAlpha;
+  varying vec3 vColor;
+  varying float vAlpha;
+  void main() {
+    float t = fract(aSeed + uTime * aSpeed);
+    vec3 radial = normalize(aBase);
+    vec3 pos = aBase + radial * (0.4 + t * aHeight) + aDrift * (t * t);
+    vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = aSize * (520.0 / max(1.0, -mv.z));
+    vColor = aColor;
+    vAlpha = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.4, 1.0, t)) * aAlpha;
+  }
+`;
+
+interface FountainMark {
+  iso3: string;
+  lat: number;
+  lon: number;
+  value: number;
+  color: string;
+}
+
+interface FountainLayerProps {
+  marks: FountainMark[];
+  cap: number;
+  reduceMotion: boolean;
+  mobile: boolean;
+}
+
+/**
+ * Emission fountains: a soft column of motes from each country's centroid.
+ * The particle count scales with the country's share of the ramp cap; it is
+ * drawn from the country, never from a city.
+ */
+function FountainLayer({ marks, cap, reduceMotion, mobile }: FountainLayerProps) {
+  const geometry = useMemo(() => {
+    const bases: number[] = [];
+    const colors: number[] = [];
+    const drifts: number[] = [];
+    const seeds: number[] = [];
+    const speeds: number[] = [];
+    const heights: number[] = [];
+    const sizes: number[] = [];
+    const alphas: number[] = [];
+    const rand = { value: 20270107 };
+    for (const mark of marks) {
+      const strength = Math.sqrt(clamp01(mark.value / (cap || 1)));
+      const [r, g, b] = rgbOf(mark.color);
+      const base = surfacePoint(mark.lat, mark.lon, 0.016);
+      const [tangentA, tangentB] = tangentBasis(mark.lat, mark.lon);
+      const count = Math.round((mobile ? 1 : 2) + (mobile ? 4 : 9) * strength);
+      for (let i = 0; i < count; i += 1) {
+        const angle = seededRandom(rand) * Math.PI * 2;
+        const radius = (0.25 + 0.9 * strength) * (0.4 + seededRandom(rand));
+        const dx = tangentA.x * Math.cos(angle) + tangentB.x * Math.sin(angle);
+        const dy = tangentA.y * Math.cos(angle) + tangentB.y * Math.sin(angle);
+        const dz = tangentA.z * Math.cos(angle) + tangentB.z * Math.sin(angle);
+        bases.push(base[0], base[1], base[2]);
+        colors.push(r, g, b);
+        drifts.push(dx * radius, dy * radius, dz * radius);
+        seeds.push(seededRandom(rand));
+        speeds.push(0.07 + seededRandom(rand) * 0.05 + strength * 0.05);
+        heights.push(1.0 + 8.5 * strength);
+        sizes.push((mobile ? 2.0 : 2.4) + strength * 1.6 + seededRandom(rand) * 0.5);
+        alphas.push(0.5 + strength * 0.25);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    const position = new THREE.Float32BufferAttribute(bases, 3);
+    geo.setAttribute('position', position);
+    geo.setAttribute('aBase', position);
+    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('aDrift', new THREE.Float32BufferAttribute(drifts, 3));
+    geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
+    geo.setAttribute('aSpeed', new THREE.Float32BufferAttribute(speeds, 1));
+    geo.setAttribute('aHeight', new THREE.Float32BufferAttribute(heights, 1));
+    geo.setAttribute('aSize', new THREE.Float32BufferAttribute(sizes, 1));
+    geo.setAttribute('aAlpha', new THREE.Float32BufferAttribute(alphas, 1));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 140);
+    return geo;
+  }, [marks, cap, mobile]);
+
+  const material = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 } },
+        vertexShader: FOUNTAIN_VERTEX,
+        fragmentShader: PLUME_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+      }),
+    [],
+  );
+
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useEffect(() => () => material.dispose(), [material]);
+
+  useFrame((_state, delta) => {
+    if (reduceMotion) return;
+    material.uniforms.uTime.value += Math.min(delta, 0.05);
+  });
+
+  return <points geometry={geometry} material={material} frustumCulled={false} renderOrder={2} />;
+}
+
+interface SectorFanLayerProps {
+  iso3: string | null;
+  center: [number, number] | null;
+  sectors: CarbonCountry['sectors'] | null;
+  reduceMotion: boolean;
+}
+
+/**
+ * Sector fan: thin wedges rising from the selected country's centroid, ink
+ * outlines on paper fills. Opens on selection; angles follow the CO₂e split.
+ */
+function SectorFanLayer({ iso3, center, sectors, reduceMotion }: SectorFanLayerProps) {
+  const grow = useRef<THREE.Group | null>(null);
+  const started = useRef(0);
+
+  const parts = useMemo(() => {
+    if (!sectors) return null;
+    const items = SECTORS.map((sector) => ({ label: sector.label, value: sectors[sector.key] ?? 0 }))
+      .filter((item) => item.value > 0)
+      .sort((a, b) => b.value - a.value);
+    const total = items.reduce((sum, item) => sum + item.value, 0);
+    if (!items.length || total <= 0) return null;
+    const maxShare = items[0].value / total;
+    const out: Array<{ label: string; fill: THREE.BufferGeometry; line: THREE.BufferGeometry }> = [];
+    let angle = Math.PI / 2;
+    for (const item of items) {
+      const share = item.value / total;
+      const sweep = share * Math.PI * 2;
+      const radius = 0.9 + 4.4 * Math.sqrt(share / maxShare);
+      const steps = Math.max(2, Math.ceil(sweep / 0.14));
+      const fillPoints: number[] = [];
+      const arc: number[] = [];
+      for (let k = 0; k <= steps; k += 1) {
+        const a = angle + (sweep * k) / steps;
+        const x = Math.cos(a) * radius;
+        const y = Math.sin(a) * radius;
+        arc.push(x, y, 0);
+        if (k < steps) {
+          const a2 = angle + (sweep * (k + 1)) / steps;
+          fillPoints.push(0, 0, 0, x, y, 0, Math.cos(a2) * radius, Math.sin(a2) * radius, 0);
+        }
+      }
+      angle += sweep;
+      const fill = new THREE.BufferGeometry();
+      fill.setAttribute('position', new THREE.Float32BufferAttribute(fillPoints, 3));
+      const line = new THREE.BufferGeometry();
+      line.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, ...arc], 3));
+      out.push({ label: item.label, fill, line });
+    }
+    return out;
+  }, [sectors]);
+
+  const basis = useMemo(() => {
+    if (!center) return null;
+    const [lat, lon] = center;
+    const radial = new THREE.Vector3(...surfacePoint(lat, lon, 0)).normalize();
+    const [tangentA, tangentB] = tangentBasis(lat, lon);
+    const matrix = new THREE.Matrix4().makeBasis(tangentA, tangentB, radial);
+    matrix.setPosition(new THREE.Vector3(...surfacePoint(lat, lon, 0.034)));
+    return matrix;
+  }, [center]);
+
+  useEffect(() => {
+    started.current = performance.now();
+  }, [iso3]);
+
+  useEffect(
+    () => () => {
+      parts?.forEach((part) => {
+        part.fill.dispose();
+        part.line.dispose();
+      });
+    },
+    [parts],
+  );
+
+  useFrame(() => {
+    if (!grow.current) return;
+    if (reduceMotion) {
+      grow.current.scale.setScalar(1);
+      return;
+    }
+    const progress = Math.min(1, (performance.now() - started.current) / 650);
+    grow.current.scale.setScalar(Math.max(0.001, 1 - Math.pow(1 - progress, 3)));
+  });
+
+  if (!parts || !basis || !iso3) return null;
+
+  return (
+    <group matrixAutoUpdate={false} matrix={basis}>
+      <group ref={grow}>
+        {parts.map((part) => (
+          <group key={part.label}>
+            <mesh geometry={part.fill} renderOrder={5}>
+              <meshBasicMaterial
+                color="#e9e1ce"
+                transparent
+                opacity={0.66}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+            <lineLoop geometry={part.line} renderOrder={6}>
+              <lineBasicMaterial color="#0a2224" transparent opacity={0.92} depthWrite={false} />
+            </lineLoop>
+          </group>
+        ))}
+      </group>
+    </group>
+  );
+}
+
+interface CarbonPickerProps {
+  features: GeoFeature[];
+  countries: CarbonCountry[];
+  group: RefObject<THREE.Group | null>;
+  drag: RefObject<DragState>;
+  onSelectCountry(iso3: string): void;
+}
+
+/** Click a country on the globe: ray → lat/lon → point-in-polygon. */
+function CarbonPicker({ features, countries, group, drag, onSelectCountry }: CarbonPickerProps) {
+  const { gl, camera } = useThree();
+
+  useEffect(() => {
+    const element = gl.domElement;
+    const raycaster = new THREE.Raycaster();
+    const sphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), GLOBE_RADIUS * 1.02);
+    const inverse = new THREE.Matrix4();
+    const hit = new THREE.Vector3();
+    const pointer = new THREE.Vector2();
+    const known = new Set(countries.map((country) => country.iso3));
+
+    const pick = (event: PointerEvent): string | null => {
+      const current = group.current;
+      if (!current) return null;
+      const rect = element.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      pointer.set(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -((event.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      raycaster.setFromCamera(pointer, camera);
+      inverse.copy(current.matrixWorld).invert();
+      const ray = raycaster.ray.clone().applyMatrix4(inverse);
+      if (!ray.intersectSphere(sphere, hit)) return null;
+      const radius = Math.hypot(hit.x, hit.y, hit.z) || 1;
+      const lat = 90 - (Math.acos(clamp(hit.y / radius, -1, 1)) * 180) / Math.PI;
+      const lon = 90 - (Math.atan2(hit.z, hit.x) * 180) / Math.PI;
+      for (const feature of features) {
+        const iso = String(feature.properties?.iso3 ?? '').toUpperCase();
+        if (!known.has(iso)) continue;
+        if (pointInFeature(feature, lon, lat)) return iso;
+      }
+      return null;
+    };
+
+    const onUp = (event: PointerEvent) => {
+      if (event.button !== 0 || drag.current?.moved) return;
+      const iso = pick(event);
+      if (iso) onSelectCountry(iso);
+    };
+
+    element.addEventListener('pointerup', onUp);
+    return () => element.removeEventListener('pointerup', onUp);
+  }, [gl, camera, features, countries, group, drag, onSelectCountry]);
+
+  return null;
+}
+
 interface GlobeRigProps {
   world: GeoFeature[];
   india: GeoFeature[];
@@ -988,8 +1367,14 @@ interface GlobeRigProps {
   hoveredId: string | null;
   labelCities: City[];
   labelEls: RefObject<Map<string, HTMLDivElement | null>>;
+  lens: GlobeLens;
+  carbon: CarbonData | null;
+  carbonMeasure: CarbonMeasure;
+  carbonCountry: string | null;
+  carbonCenters: Record<string, [number, number]>;
   onHover(id: string | null, x: number, y: number): void;
   onSelect(id: string): void;
+  onSelectCountry(iso3: string): void;
 }
 
 function GlobeRig({
@@ -1014,8 +1399,14 @@ function GlobeRig({
   hoveredId,
   labelCities,
   labelEls,
+  lens,
+  carbon,
+  carbonMeasure,
+  carbonCountry,
+  carbonCenters,
   onHover,
   onSelect,
+  onSelectCountry,
 }: GlobeRigProps) {
   const group = useRef<THREE.Group | null>(null);
   const { camera, size } = useThree();
@@ -1029,6 +1420,29 @@ function GlobeRig({
     [],
   );
   const mobile = size.width <= 1100;
+
+  const carbonActive = lens === 'carbon' && carbon != null;
+  const cap = useMemo(
+    () => carbonCap(carbon?.countries ?? [], carbonMeasure),
+    [carbon, carbonMeasure],
+  );
+  const fountainMarks = useMemo<FountainMark[]>(() => {
+    if (!carbonActive || !carbon) return [];
+    return carbon.countries
+      .map((country) => ({ country, value: carbonMeasureValue(country, carbonMeasure) }))
+      .filter(
+        (item): item is { country: CarbonCountry; value: number } =>
+          item.value != null && item.value > 0 && carbonCenters[item.country.iso3] != null,
+      )
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 36)
+      .map(({ country, value }) => {
+        const [lat, lon] = carbonCenters[country.iso3];
+        return { iso3: country.iso3, lat, lon, value, color: carbonColor(value, cap) };
+      });
+  }, [carbonActive, carbon, carbonMeasure, carbonCenters, cap]);
+  const selectedCarbon = carbonActive && carbon ? findCountry(carbon.countries, carbonCountry) : null;
+  const selectedCarbonCenter = selectedCarbon ? (carbonCenters[selectedCarbon.iso3] ?? null) : null;
 
   const globe = useMemo(() => {
     const instance = new ThreeGlobe({ waitForGlobeReady: true, animateIn: false });
@@ -1076,6 +1490,26 @@ function GlobeRig({
   }, [globe, world]);
 
   useEffect(() => {
+    if (carbonActive && carbon) {
+      globe
+        .polygonsData(world)
+        .polygonGeoJsonGeometry('geometry')
+        .polygonCapColor((obj: object) => {
+          const iso = String((obj as GeoFeature).properties?.iso3 ?? '').toUpperCase();
+          const country = carbon.countries.find((item) => item.iso3 === iso);
+          if (!country) return 'rgba(234,226,207,0.08)';
+          return carbonColor(carbonMeasureValue(country, carbonMeasure), cap);
+        })
+        .polygonSideColor(() => 'rgba(0,0,0,0)')
+        .polygonStrokeColor((obj: object) => {
+          const iso = String((obj as GeoFeature).properties?.iso3 ?? '').toUpperCase();
+          return iso === carbonCountry ? '#ff6a3d' : 'rgba(234,226,207,0.22)';
+        })
+        .polygonAltitude(() => 0.005)
+        .polygonCapCurvatureResolution(3)
+        .polygonsTransitionDuration(240);
+      return;
+    }
     globe
       .polygonsData(india)
       .polygonGeoJsonGeometry('geometry')
@@ -1084,7 +1518,7 @@ function GlobeRig({
       .polygonStrokeColor(() => '#f6f0e2')
       .polygonAltitude(0.008)
       .polygonCapCurvatureResolution(2);
-  }, [globe, india]);
+  }, [globe, india, world, carbonActive, carbon, carbonMeasure, carbonCountry, cap]);
 
   useEffect(() => {
     globe
@@ -1206,47 +1640,75 @@ function GlobeRig({
   return (
     <group ref={group}>
       <primitive object={globe} />
-      <EmberLayer
-        fires={fires}
-        fields={fields}
-        hourIdx={hourIdx}
-        reduceMotion={reduceMotion}
-        mobile={mobile}
-      />
-      <WindThreadLayer streamlines={streamlines} reduceMotion={reduceMotion} />
-      {trajectory && <TrajectoryLayer trajectory={trajectory} reduceMotion={reduceMotion} />}
-      {showColumns && (
+      {carbonActive ? (
         <>
-          <HaloLayer
-            cities={cities}
-            pollutant={pollutant}
-            hourIdx={hourIdx}
-            background={background}
-            selectedId={selectedId}
-            hoveredId={hoveredId}
-            mobile={mobile}
-          />
-          <PlumeLayer
-            cities={cities}
-            pollutant={pollutant}
-            hourIdx={hourIdx}
-            background={background}
-            selectedId={selectedId}
-            hoveredId={hoveredId}
+          <FountainLayer
+            marks={fountainMarks}
+            cap={cap}
             reduceMotion={reduceMotion}
             mobile={mobile}
           />
+          <SectorFanLayer
+            iso3={selectedCarbon?.iso3 ?? null}
+            center={selectedCarbonCenter}
+            sectors={selectedCarbon?.sectors ?? null}
+            reduceMotion={reduceMotion}
+          />
+          <CarbonPicker
+            features={world}
+            countries={carbon?.countries ?? []}
+            group={group}
+            drag={drag}
+            onSelectCountry={onSelectCountry}
+          />
+        </>
+      ) : (
+        <>
+          <EmberLayer
+            fires={fires}
+            fields={fields}
+            hourIdx={hourIdx}
+            reduceMotion={reduceMotion}
+            mobile={mobile}
+          />
+          <WindThreadLayer streamlines={streamlines} reduceMotion={reduceMotion} />
+          {trajectory && <TrajectoryLayer trajectory={trajectory} reduceMotion={reduceMotion} />}
+          {showColumns && (
+            <>
+              <HaloLayer
+                cities={cities}
+                pollutant={pollutant}
+                hourIdx={hourIdx}
+                background={background}
+                selectedId={selectedId}
+                hoveredId={hoveredId}
+                mobile={mobile}
+              />
+              <PlumeLayer
+                cities={cities}
+                pollutant={pollutant}
+                hourIdx={hourIdx}
+                background={background}
+                selectedId={selectedId}
+                hoveredId={hoveredId}
+                reduceMotion={reduceMotion}
+                mobile={mobile}
+              />
+            </>
+          )}
         </>
       )}
       <NightOverlay direction={sun} />
       <RimGlow />
-      <GlobePicker
-        cities={cities}
-        group={group}
-        drag={drag}
-        onHover={onHover}
-        onSelect={onSelect}
-      />
+      {!carbonActive && (
+        <GlobePicker
+          cities={cities}
+          group={group}
+          drag={drag}
+          onHover={onHover}
+          onSelect={onSelect}
+        />
+      )}
     </group>
   );
 }
@@ -1265,7 +1727,12 @@ export default function GlobeScene({
   trajectory,
   originLabel,
   windFields,
+  lens,
+  carbon,
+  carbonMeasure,
+  carbonCountry,
   onSelectCity,
+  onSelectCountry,
   onReady,
 }: GlobeSceneProps) {
   const { meta, cities, fires } = data;
@@ -1315,6 +1782,25 @@ export default function GlobeScene({
     }
     return [...picked.values()];
   }, [cities, def.series, hourIdx, selectedId, hover]);
+
+  const carbonCenters = useMemo(() => {
+    const centers: Record<string, [number, number]> = {};
+    if (!world) return centers;
+    for (const feature of world) {
+      const iso = String(feature.properties?.iso3 ?? '').toUpperCase();
+      if (!iso) continue;
+      const center = featureCentroid(feature);
+      if (center) centers[iso] = center;
+    }
+    return centers;
+  }, [world]);
+
+  useEffect(() => {
+    if (lens === 'carbon') {
+      hoverIdRef.current = null;
+      setHover(null);
+    }
+  }, [lens]);
   const drag = useRef<DragState>({
     yaw: INITIAL_YAW,
     pitch: INITIAL_PITCH,
@@ -1385,6 +1871,9 @@ export default function GlobeScene({
         globeWindThreads: streamlines.length,
         globeTrajectory: trajectory != null,
         globeMode: mode,
+        globeLens: lens,
+        globeWorldFills: lens === 'carbon' ? (carbon?.countries.length ?? 0) : 0,
+        globeCarbonCap: lens === 'carbon' ? carbonCap(carbon?.countries ?? [], carbonMeasure) : null,
       };
       onReady?.();
     }, 650);
@@ -1410,6 +1899,11 @@ export default function GlobeScene({
       globeWindThreads: streamlines.length,
       globeTrajectory: trajectory != null,
       globeOriginLabel: trajectory ? originLabel : null,
+      globeLens: lens,
+      globeWorldFills: lens === 'carbon' ? (carbon?.countries.length ?? 0) : 0,
+      globeCarbonCap: lens === 'carbon' ? carbonCap(carbon?.countries ?? [], carbonMeasure) : null,
+      globeCarbonCountry: lens === 'carbon' ? carbonCountry : null,
+      globeCarbonMeasure: lens === 'carbon' ? carbonMeasure : null,
     };
   }, [
     world,
@@ -1424,6 +1918,10 @@ export default function GlobeScene({
     streamlines,
     trajectory,
     originLabel,
+    lens,
+    carbon,
+    carbonMeasure,
+    carbonCountry,
   ]);
 
   useEffect(() => {
@@ -1537,10 +2035,16 @@ export default function GlobeScene({
             hourIdx={hourIdx}
             background={background}
             hoveredId={hover?.id ?? null}
-            labelCities={labelCities}
+            labelCities={lens === 'air' ? labelCities : []}
             labelEls={labelEls}
+            lens={lens}
+            carbon={carbon}
+            carbonMeasure={carbonMeasure}
+            carbonCountry={carbonCountry}
+            carbonCenters={carbonCenters}
             onHover={handleHover}
             onSelect={handleSelect}
+            onSelectCountry={onSelectCountry}
           />
         </Canvas>
       ) : (
@@ -1548,13 +2052,13 @@ export default function GlobeScene({
           Drawing the globe…
         </div>
       )}
-      {ready && trajectory && originLabel && (
+      {ready && lens === 'air' && trajectory && originLabel && (
         <div ref={originEl} className="globe-origin-label" aria-hidden="true">
           <span className="globe-origin-label__mark" />
           <span>{originLabel}</span>
         </div>
       )}
-      {ready && (
+      {ready && lens === 'air' && (
         <div className="globe-labels" aria-hidden="true">
           {labelCities.map((city) => {
             const value = city.series[def.series][hourIdx] ?? null;
@@ -1600,7 +2104,9 @@ export default function GlobeScene({
       <div className="globe-scene__vignette" aria-hidden="true" />
       <p className="globe-scene__credit">
         Boundaries: Survey of India via DataMeet · World: Natural Earth 110m · Air &amp; weather:
-        Open-Meteo / CAMS · Fires: NASA FIRMS · Drag to turn · Click a city to select
+        Open-Meteo / CAMS · Fires: NASA FIRMS
+        {lens === 'carbon' ? ' · Carbon: Our World in Data CO₂ dataset (CC BY 4.0)' : ''} · Drag to
+        turn · {lens === 'carbon' ? 'Click a country to open its card' : 'Click a city to select'}
       </p>
     </div>
   );

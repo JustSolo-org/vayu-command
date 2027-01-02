@@ -19,6 +19,14 @@ import {
   medianOf,
   type PollutantKey,
 } from './data/pollutants';
+import {
+  carbonCap,
+  findCountry,
+  formatCarbon,
+  loadCarbon,
+  type CarbonData,
+  type CarbonMeasure,
+} from './data/carbon';
 import { clamp, compass16, compassName, isEditableTarget } from './lib/format';
 import { useInterpolatedValues, useMediaQuery, usePrefersReducedMotion } from './lib/hooks';
 import {
@@ -33,8 +41,9 @@ import {
 } from './lib/wind';
 import { MapScene, type MapSceneHandle } from './components/MapScene';
 import { TopBar, VayuMark } from './components/TopBar';
-import { LeftPanel } from './components/LeftPanel';
+import { LeftPanel, type LensKey } from './components/LeftPanel';
 import { FieldCard } from './components/FieldCard';
+import { CountryCard } from './components/CountryCard';
 import { Timeline } from './components/Timeline';
 import { SearchPalette } from './components/SearchPalette';
 import { AboutModal } from './components/AboutModal';
@@ -180,6 +189,11 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
 
   const [mode, setMode] = useState<Mode>('atlas');
   const [pollutant, setPollutant] = useState<PollutantKey>('pm25');
+  const [lens, setLens] = useState<LensKey>('air');
+  const [carbon, setCarbon] = useState<CarbonData | null>(null);
+  const [carbonFailed, setCarbonFailed] = useState(false);
+  const [carbonCountry, setCarbonCountry] = useState<string>('IND');
+  const [carbonMeasure, setCarbonMeasure] = useState<CarbonMeasure>('total');
   const [hourIdx, setHourIdx] = useState(nowIdx);
   const [selectedId, setSelectedId] = useState<string>(() => {
     const worst = data.national.worstCityId;
@@ -205,6 +219,26 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
 
   const [rangeStart, rangeEnd] = ranges[mode];
   const validIso = hours[clamp(hourIdx, 0, hours.length - 1)];
+
+  // --- Carbon lens data (loaded on first mount, static OWID export) ---------
+
+  useEffect(() => {
+    let alive = true;
+    const controller = new AbortController();
+    loadCarbon(controller.signal)
+      .then((payload) => {
+        if (alive) setCarbon(payload);
+      })
+      .catch((error: unknown) => {
+        if (!alive) return;
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setCarbonFailed(true);
+      });
+    return () => {
+      alive = false;
+      controller.abort();
+    };
+  }, []);
 
   // --- Derived data ---------------------------------------------------------
 
@@ -354,6 +388,37 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
     [data.cities, hourIdx],
   );
 
+  const selectLens = useCallback(
+    (next: LensKey) => {
+      setLens(next);
+      setCitiesOpen(false);
+      if (next === 'carbon') {
+        const country = carbon ? findCountry(carbon.countries, carbonCountry) : null;
+        setAnnouncement(
+          `Carbon lens. Territorial annual emissions${country ? `, ${country.name} selected` : ''}.`,
+        );
+      } else {
+        setAnnouncement('Air lens.');
+      }
+    },
+    [carbon, carbonCountry],
+  );
+
+  const selectCountry = useCallback(
+    (iso3: string) => {
+      setCarbonCountry(iso3);
+      setLens('carbon');
+      setPaletteOpen(false);
+      const country = carbon ? findCountry(carbon.countries, iso3) : null;
+      if (country) {
+        setAnnouncement(
+          `${country.name} emitted ${formatCarbon(country.co2, 'total')} of CO₂ in ${country.year ?? 'the latest year'} (territorial, annual).`,
+        );
+      }
+    },
+    [carbon],
+  );
+
   const handleMapSelect = useCallback(
     (id: string) => {
       selectCity(id, false);
@@ -409,11 +474,18 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
       ...(w.__VAYU_DEBUG__ ?? {}),
       view: effectiveView,
       globeReady: effectiveView === 'globe' && globeReady,
-      lens: 'air',
+      lens,
       pollutant,
       worldCities: data.cities.length - indiaCities.length,
       globeFallback: globeFailed,
-      carbonLoaded: false,
+      carbonLoaded: carbon != null,
+      carbonError: carbonFailed,
+      carbonCountry: lens === 'carbon' ? carbonCountry : null,
+      carbonMeasure,
+      carbonYear: carbon?.world.year ?? null,
+      carbonCountries: carbon?.countries.length ?? 0,
+      carbonCap: carbon ? carbonCap(carbon.countries, carbonMeasure) : null,
+      carbonWorldCo2: carbon?.world.co2 ?? null,
       selectedId: selectedCity.id,
       pollutantValue: selectedCity.series[pollutantDef.series][hourIdx] ?? null,
       mode,
@@ -439,6 +511,11 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
     globeTrajectory,
     originLabel,
     mapLayers.columns,
+    lens,
+    carbon,
+    carbonFailed,
+    carbonCountry,
+    carbonMeasure,
   ]);
 
   const switchMode = useCallback(
@@ -601,7 +678,12 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
               trajectory={globeTrajectory}
               originLabel={globeTrajectory ? originLabel : null}
               windFields={fields}
+              lens={lens}
+              carbon={carbon}
+              carbonMeasure={carbonMeasure}
+              carbonCountry={carbonCountry}
               onSelectCity={handleMapSelect}
+              onSelectCountry={selectCountry}
               onReady={handleGlobeReady}
             />
           </Suspense>
@@ -664,6 +746,13 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
         onHoverCity={handleHoverCity}
         onToggleLayer={toggleLayer}
         onPollutant={selectPollutant}
+        lens={lens}
+        onLens={selectLens}
+        carbon={carbon}
+        carbonMeasure={carbonMeasure}
+        carbonCountry={carbonCountry}
+        onCarbonMeasure={setCarbonMeasure}
+        onSelectCountry={selectCountry}
       />
 
       <MapToolbar
@@ -689,27 +778,37 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
         onJumpNow={jumpToNow}
       />
 
-      <FieldCard
-        data={indiaData}
-        city={selectedCity}
-        hourIdx={hourIdx}
-        nowIdx={nowIdx}
-        mode={mode}
-        origin={origin}
-        trajectory={trajectory}
-        trajectorySummary={trajectorySummary}
-        trajectoryShown={showTrajectory}
-        upwind={upwind}
-        windCalm={windCalm}
-        upwindAvailable={mode !== 'forecast'}
-        pollutant={pollutant}
-        background={background}
-        sheetOpen={sheetOpen}
-        onToggleSheet={() => setSheetOpen((open) => !open)}
-        onToggleTrajectory={toggleTrajectory}
-        onFitTrajectory={fitTrajectory}
-        onPollutant={selectPollutant}
-      />
+      {lens === 'carbon' ? (
+        <CountryCard
+          country={carbon ? findCountry(carbon.countries, carbonCountry) : null}
+          carbon={carbon}
+          measure={carbonMeasure}
+          sheetOpen={sheetOpen}
+          onToggleSheet={() => setSheetOpen((open) => !open)}
+        />
+      ) : (
+        <FieldCard
+          data={indiaData}
+          city={selectedCity}
+          hourIdx={hourIdx}
+          nowIdx={nowIdx}
+          mode={mode}
+          origin={origin}
+          trajectory={trajectory}
+          trajectorySummary={trajectorySummary}
+          trajectoryShown={showTrajectory}
+          upwind={upwind}
+          windCalm={windCalm}
+          upwindAvailable={mode !== 'forecast'}
+          pollutant={pollutant}
+          background={background}
+          sheetOpen={sheetOpen}
+          onToggleSheet={() => setSheetOpen((open) => !open)}
+          onToggleTrajectory={toggleTrajectory}
+          onFitTrajectory={fitTrajectory}
+          onPollutant={selectPollutant}
+        />
+      )}
 
       <SearchPalette
         open={paletteOpen}
@@ -719,6 +818,10 @@ function AtlasView({ loaded }: { loaded: LoadedData }) {
         selectedId={selectedCity.id}
         onSelect={handlePaletteSelect}
         onClose={closePalette}
+        countries={lens === 'carbon' && carbon ? carbon.countries : undefined}
+        countryMeasure={carbonMeasure}
+        countryIso={lens === 'carbon' ? carbonCountry : null}
+        onSelectCountry={selectCountry}
       />
 
       <AboutModal open={aboutOpen} data={data} origin={origin} warning={warning} onClose={closeAbout} />

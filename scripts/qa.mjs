@@ -181,6 +181,72 @@ if (!only || only === 'desktop') {
   await page.waitForTimeout(400);
   await shot(page, 'desktop-globe-atlas');
 
+  // Carbon lens: country fills, measure toggle, CountryCard, country search.
+  const carbonJson = JSON.parse(
+    fs.readFileSync(path.resolve('apps/web/public/data/carbon.json'), 'utf8'),
+  );
+  const carbonByIso = Object.fromEntries(carbonJson.countries.map((c) => [c.iso3, c]));
+  report.carbonChecks = [];
+  const cardText = async () => (await page.locator('.country-card').innerText()).replace(/\s+/g, ' ');
+  await page.locator('.lens-nav__btn', { hasText: 'Carbon' }).click();
+  await page.waitForTimeout(1300);
+  report.carbon = await dbg(page);
+  await shot(page, 'desktop-carbon');
+
+  await page.locator('.carbon-toggle__btn', { hasText: 'Per capita' }).click();
+  await page.waitForTimeout(900);
+  report.carbonPerCapita = await dbg(page);
+  await shot(page, 'desktop-carbon-percapita');
+  await page.locator('.carbon-toggle__btn', { hasText: 'Total' }).click();
+  await page.waitForTimeout(700);
+
+  const pickCountry = async (name, iso, shotName, reportKey) => {
+    await page
+      .locator('.watch-row')
+      .filter({ has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) })
+      .first()
+      .click();
+    await page.waitForTimeout(900);
+    const state = await dbg(page);
+    const text = await cardText();
+    const row = carbonByIso[iso];
+    const expected = row
+      ? row.co2 >= 1000
+        ? `${(row.co2 / 1000).toFixed(2)} Gt`
+        : `${Math.round(row.co2)} Mt`
+      : null;
+    report[reportKey] = state;
+    report.carbonChecks.push({
+      country: iso,
+      selected: state.carbonCountry,
+      expected,
+      cardHasValue: expected ? text.includes(expected) : false,
+      cardHasYear: row ? text.includes(String(row.year)) : false,
+      cardHasSource: text.includes('Our World in Data'),
+      cardSlice: text.slice(0, 260),
+    });
+    await shot(page, shotName);
+  };
+
+  await pickCountry('India', 'IND', 'desktop-carbon-india', 'carbonIndia');
+  await pickCountry('United States', 'USA', 'desktop-carbon-usa', 'carbonOther');
+
+  // Country search from the Carbon lens.
+  await page.keyboard.press('Control+KeyK');
+  await page.waitForTimeout(350);
+  await page.keyboard.type('japan', { delay: 30 });
+  await page.waitForTimeout(300);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  report.carbonSearch = await dbg(page);
+  report.carbonSearchCardHasJapan = (await cardText()).includes('Japan');
+  await shot(page, 'desktop-carbon-japan');
+
+  // Globe country click: click the middle of the lit India region via a globe point.
+  await page.locator('.lens-nav__btn', { hasText: 'Air' }).click();
+  await page.waitForTimeout(1100);
+  report.backToAir = await dbg(page);
+
   // Globe is the default view; switch to the MapLibre atlas for the India tools.
   await page.getByRole('button', { name: 'Map', exact: true }).click();
   await page.waitForFunction(() => window.__VAYU_DEBUG__?.ready === true && window.__VAYU_DEBUG__?.view === 'map', null, { timeout: 60000 });

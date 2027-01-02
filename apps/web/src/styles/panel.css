@@ -1050,3 +1050,59 @@
   line-height: 1.45;
   color: var(--paper-muted);
 }
+
+/* --- Country carbon card (Day 7) --- */
+.carbon-year {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--ink-line);
+  color: var(--paper);
+  align-self: flex-start;
+}
+.carbon-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.carbon-mix {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.carbon-mix__row {
+  display: grid;
+  grid-template-columns: 104px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  font-size: 11px;
+}
+.carbon-mix__label {
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.carbon-mix__track {
+  height: 5px;
+  background: rgba(234, 226, 207, 0.12);
+  display: block;
+}
+.carbon-mix__fill {
+  display: block;
+  height: 100%;
+  background: #d9a21b;
+}
+.carbon-mix__fill--sector {
+  background: #54c6b0;
+}
+.carbon-mix__value {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}

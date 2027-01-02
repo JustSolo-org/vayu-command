@@ -10,8 +10,10 @@ particle plumes with ground halos and labels, hover/click picking, a pollutant-a
 watchlist and field card with a pollutant fingerprint strip. The Day 6 fire, wind and
 trajectory marks are built: fire embers drifting on the wind, wind flow threads with a
 travelling highlight, and the 48 h trajectory smoke thread with its origin ring and label
-(forecast hides fires and trajectory; Origins auto-fits the globe). The national carbon lens
-from Our World in Data and the carbon CountryCard are still planned.
+(forecast hides fires and trajectory; Origins auto-fits the globe). The **Carbon lens** shipped on
+Day 7: country fills on the copper→vermilion ramp (total CO₂ ↔ per capita), emission
+fountains, the sector fan, the Carbon CountryCard with fuel mix and sector split from Our World
+in Data, and country search. The Fire lens is still planned.
 
 - **Project document:** [`docs/PROJECT.md`](docs/PROJECT.md) — scope, data, architecture, honesty rules, status
 - **Design + architecture:** [`ARCHITECTURE.md`](ARCHITECTURE.md) (engineering blueprint; §9.9 = planned globe and lenses)
@@ -128,7 +130,7 @@ continues.
 
 | Planned | What it will add | Where it is specified |
 | --- | --- | --- |
-| Carbon lens | Country fills (total CO₂ ↔ per capita), emission fountains, sector fan, fuel mix, sector split, CountryCard with year and source; static `carbon.json` from OWID | [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md), `docs/DATA_CONTRACTS.md` §9.3 |
+| Fire lens | A Fire lens rail and fire card for the Fire lens option in the lens control | [ADR 0008](docs/adr/0008-carbon-and-pollutant-lenses.md) |
 
 The data side (world cities, extended CAMS gases, global FIRMS, OWID `carbon.json`, snapshot v2) is
 built; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the reused code.

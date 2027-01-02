@@ -11,7 +11,11 @@ vermilion alert colour, and typography that carries hierarchy without cards insi
 > The Day 6 **fire, wind and trajectory marks** are built too: fire embers drifting on the wind,
 > wind flow threads with a travelling highlight, and the 48 h trajectory smoke thread with its
 > origin ring and "48 h earlier" label (forecast hides fires and trajectory; Origins auto-fits the
-> globe). The carbon lens is **still planned** ([ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
+> globe). The Day 7 **Carbon lens** is built: the Air - Fire - Carbon lens control, country fills on the
+> copper-to-vermilion ramp (total CO₂ ↔ per capita, capped at the 95th percentile), emission
+> fountains, the sector fan, the Carbon CountryCard (year, totals, fuel mix, sector split,
+> source) and country search. The **Fire lens** is still planned
+> ([ADR 0007](adr/0007-globe-renderer-and-mit-reuse.md),
 > [ADR 0008](adr/0008-carbon-and-pollutant-lenses.md)).
 
 ## Principles
@@ -119,7 +123,7 @@ with headless Chromium at 1440×900 and 390×844 (DPR 2).
 
 ---
 
-## Globe and lenses (globe shell Day 4; Air lens Day 5; fire, wind and trajectory marks Day 6; carbon lens still planned)
+## Globe and lenses (globe shell Day 4; Air lens Day 5; fire, wind and trajectory marks Day 6; Carbon lens Day 7; Fire lens still planned)
 
 The next phase makes the world the canvas and gives each phenomenon the mark it deserves. The rules
 below extend the principles above; they do not replace them.
